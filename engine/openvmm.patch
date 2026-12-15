@@ -1,0 +1,199 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7d55c91..dd03821 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -839,6 +839,14 @@ version = "0.7.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b94f61472cee1439c0b966b47e3aca9ae07e45d070759512cd390ea2bebc6675"
+ 
++[[package]]
++name = "clausvm"
++version = "0.1.0"
++dependencies = [
++ "clap",
++ "windows-sys 0.61.0",
++]
++
+ [[package]]
+ name = "clipboard-win"
+ version = "5.4.1"
+@@ -6273,6 +6281,7 @@ dependencies = [
+  "chipset_resources",
+  "clap",
+  "clap_dyn_complete",
++ "clausvm",
+  "console_relay",
+  "crossterm",
+  "crypto",
+@@ -6281,10 +6290,14 @@ dependencies = [
+  "debug_worker_defs",
+  "diag_client",
+  "dirs",
++ "disk_backend",
+  "disk_backend_resources",
+  "disk_crypt_resources",
++ "disk_layered",
+  "disk_physical",
+  "disk_vhdmp",
++ "disklayer_ram",
++ "disklayer_vhdx",
+  "firmware_uefi_resources",
+  "floppy_resources",
+  "framebuffer",
+@@ -6294,6 +6307,7 @@ dependencies = [
+  "gdma_resources",
+  "get_resources",
+  "getrandom 0.4.2",
++ "guestmem",
+  "guid",
+  "hyperv_ic_resources",
+  "ide_resources",
+@@ -6321,6 +6335,7 @@ dependencies = [
+  "pcie_remote_resources",
+  "prost",
+  "rustyline",
++ "scsi_buffers",
+  "scsidisk_resources",
+  "serial_16550_resources",
+  "serial_core",
+@@ -6344,6 +6359,7 @@ dependencies = [
+  "unix_socket",
+  "usb_config_resources",
+  "vfio_assigned_device_resources",
++ "vhdx",
+  "video_core",
+  "virt_whp",
+  "virtio_resources",
+diff --git a/openvmm/openvmm_entry/Cargo.toml b/openvmm/openvmm_entry/Cargo.toml
+index 80c72f3..61c0254 100644
+--- a/openvmm/openvmm_entry/Cargo.toml
++++ b/openvmm/openvmm_entry/Cargo.toml
+@@ -14,6 +14,7 @@ otel = ["dep:otel_tracing"]
+ ttrpc = []
+ 
+ [dependencies]
++clausvm = { path = "../../clausvm" }
+ chipset_resources.workspace = true
+ chipset_device_worker_defs.workspace = true
+ crypto.workspace = true
+@@ -129,6 +130,13 @@ features = [
+ build_rs_guest_arch.workspace = true
+ 
+ [dev-dependencies]
++disk_backend.workspace = true
++disklayer_ram.workspace = true
++disk_layered.workspace = true
++guestmem.workspace = true
++scsi_buffers.workspace = true
++vhdx.workspace = true
++disklayer_vhdx.workspace = true
+ test_with_tracing.workspace = true
+ 
+ [lints]
+diff --git a/openvmm/openvmm_entry/src/cli_args.rs b/openvmm/openvmm_entry/src/cli_args.rs
+index 8cc7095..7ba8226 100644
+--- a/openvmm/openvmm_entry/src/cli_args.rs
++++ b/openvmm/openvmm_entry/src/cli_args.rs
+@@ -39,7 +39,7 @@
+ /// Parse CLI options, using a thread with a larger stack on Windows to avoid
+ /// stack overflow in debug builds due to clap's deep stack usage.
+ /// See <https://github.com/clap-rs/clap/issues/5134>.
+-pub(crate) fn parse_options() -> Options {
++pub(crate) fn parse_options() -> anyhow::Result<Options> {
+     // In non-optimized builds, clap uses an embarrassing amount of stack space
+     // to construct the `Command` instance for `Options`, more than the Windows
+     // default of 1MB. This has been known since 2023:
+@@ -63,7 +63,7 @@ fn on_big_stack<R: Send>(f: impl Send + FnOnce() -> R) -> R {
+         }
+     }
+ 
+-    on_big_stack(Options::parse)
++    on_big_stack(crate::player::options)
+ }
+ 
+ const DEFAULT_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
+diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
+index e1c74f6..fb745e1 100644
+--- a/openvmm/openvmm_entry/src/lib.rs
++++ b/openvmm/openvmm_entry/src/lib.rs
+@@ -12,6 +12,7 @@
+ mod kvp;
+ mod meshworker;
+ mod pidfile;
++mod player;
+ mod repl;
+ mod serial_io;
+ mod storage_builder;
+@@ -1791,16 +1792,12 @@ async fn vm_config_from_command_line(
+     };
+ 
+     if opt.gfx {
+-        // Channel for the video device to report dirty rectangles to the VNC worker.
+-        let (dirt_send, dirt_recv) = mesh::channel();
+-        resources.dirty_rect_recv = Some(dirt_recv);
+-
+         vmbus_devices.extend([
+             (
+                 DeviceVtl::Vtl0,
+                 SynthVideoHandle {
+                     framebuffer: SharedFramebufferHandle.into_resource(),
+-                    dirt_send: Some(dirt_send),
++                    dirt_send: None,
+                 }
+                 .into_resource(),
+             ),
+@@ -2842,7 +2839,7 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+     // not return). Any worker host setup errors are return and bubbled up.
+     meshworker::run_vmm_mesh_host()?;
+ 
+-    let opt = cli_args::parse_options();
++    let opt = cli_args::parse_options()?;
+     opt.validate_vm_options()?;
+ 
+     // Print the version number. This comes after argument parsing to not interfere
+@@ -2953,7 +2950,9 @@ async fn run_control_inner(
+     let (mut vm_config, mut resources) = vm_config_from_command_line(driver, mesh, &opt).await?;
+ 
+     let mut vnc_worker = None;
+-    if opt.gfx || opt.vnc.vnc {
++    #[cfg(windows)]
++    let local_input = vm_config.input.sender();
++    if opt.vnc.vnc {
+         // Parse the listen address. Try as a full SocketAddr (host:port) first;
+         // fall back to a bare IP, using the configured port.
+         let addr: std::net::SocketAddr = if let Ok(sa) =
+@@ -3167,6 +3166,21 @@ async fn run_control_inner(
+         controller.run(vm_controller_recv, vm_controller_event_send, notify_recv),
+     );
+ 
++    #[cfg(windows)]
++    if opt.gfx {
++        drop(resources.scsi_rpc.take());
++        let result = player::play(
++            resources.framebuffer_access.take().context("missing framebuffer")?,
++            local_input,
++            vm_controller_send,
++            vm_controller_event_recv,
++        ).await;
++        if result.is_ok() {
++            controller_task.await;
++        }
++        return result;
++    }
++
+     // Run the REPL with shareable resources.
+     let repl_result = repl::run_repl(
+         driver,
+diff --git a/openvmm/openvmm_helpers/src/disk.rs b/openvmm/openvmm_helpers/src/disk.rs
+index 2e862c9..371e817 100644
+--- a/openvmm/openvmm_helpers/src/disk.rs
++++ b/openvmm/openvmm_helpers/src/disk.rs
+@@ -93,7 +93,7 @@ pub async fn open_disk_type(
+                 Err(err) => return Err(err.into()),
+             }
+         }
+-        Some("vhdx") => cfg_select! {
++        Some(ext) if ext.eq_ignore_ascii_case("vhdx") => cfg_select! {
+             windows => Resource::new(disk_vhdmp::OpenVhdmpDiskConfig(
+                 disk_vhdmp::VhdmpDisk::options()
+                     .read_only(read_only)

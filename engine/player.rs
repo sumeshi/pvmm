@@ -1,0 +1,298 @@
+//! Adapter compiled inside openvmm_entry. Only typed paths reach the disk builder.
+use crate::cli_args::{DiskCliKind, Options};
+#[cfg(windows)]
+use crate::vm_controller::{VmControllerEvent, VmControllerRpc};
+use anyhow::Context;
+use clap::Parser;
+use clausvm::{Boot, Launch};
+#[cfg(windows)]
+use clausvm::{Input, display};
+#[cfg(windows)]
+use input_core::{InputData, KeyboardData, MouseData};
+use std::path::PathBuf;
+
+pub fn options() -> anyhow::Result<Options> {
+    let mut launch = Launch::parse();
+    launch.image = std::path::absolute(&launch.image)?;
+    let firmware = clausvm::firmware(&std::env::current_exe()?);
+    anyhow::ensure!(firmware.is_file(), "missing {}", firmware.display());
+    anyhow::ensure!(
+        launch.image.is_file(),
+        "not a file: {}",
+        launch.image.display()
+    );
+    configure(launch, firmware)
+}
+
+fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
+    let boot = launch.boot().map_err(anyhow::Error::msg)?;
+    // Reuse OpenVMM defaults and validation. Never forward raw guest paths or
+    // user options through its disk specification / command line grammar.
+    let mut opt = Options::try_parse_from([
+        "clausvm",
+        "--hypervisor",
+        "whp",
+        "--uefi",
+        "--gfx",
+        "--single-process",
+        "--com1",
+        "none",
+        "--vmbus-scsi",
+        "id=scsi0",
+        "--guest-shutdown-action",
+        "exit",
+        "--guest-crash-action",
+        "exit:1",
+        "--memory",
+        &format!("{}M", launch.memory),
+    ])?;
+    opt.uefi.as_mut().context("UEFI required")?.firmware = Some(firmware);
+    opt.processors = launch.cpus;
+    opt.nic = launch.network;
+    let file = DiskCliKind::File {
+        path: launch.image,
+        create_with_len: None,
+        direct: false,
+    };
+    match boot {
+        Boot::Dvd => {
+            let mut dvd: crate::cli_args::DiskCli = "mem:1G,dvd,on=scsi0".parse()?;
+            dvd.kind = file;
+            opt.disk.push(dvd);
+            opt.disk.push("mem:32G,on=scsi0".parse()?);
+        }
+        Boot::Overlay => {
+            let mut disk: crate::cli_args::DiskCli = "mem:1G,on=scsi0".parse()?;
+            disk.kind = DiskCliKind::MemoryDiff(Box::new(file));
+            opt.disk.push(disk);
+        }
+    }
+    Ok(opt)
+}
+
+#[cfg(windows)]
+struct Frame(framebuffer::View);
+#[cfg(windows)]
+impl display::Screen for Frame {
+    fn resolution(&mut self) -> (u16, u16) {
+        self.0.resolution()
+    }
+    fn read_line(&mut self, row: u16, dst: &mut [u8]) {
+        self.0.read_line(row, dst)
+    }
+}
+
+#[cfg(windows)]
+pub async fn play(
+    frame: framebuffer::FramebufferAccess,
+    input: mesh::Sender<InputData>,
+    controller: mesh::Sender<VmControllerRpc>,
+    mut events: mesh::Receiver<VmControllerEvent>,
+) -> anyhow::Result<i32> {
+    let (done, closed) = mesh::oneshot();
+    std::thread::Builder::new()
+        .name("console".into())
+        .spawn(move || {
+            let result = frame.view().and_then(|view| {
+                display::run(Frame(view), |event| {
+                    input.send(match event {
+                        Input::Key { code, down } => {
+                            InputData::Keyboard(KeyboardData { code, make: down })
+                        }
+                        Input::Pointer { buttons, x, y } => InputData::Mouse(MouseData {
+                            button_mask: buttons,
+                            x,
+                            y,
+                        }),
+                    })
+                })
+            });
+            done.send(result.map_err(|e| e.to_string()));
+        })?;
+    // The upstream entry point terminates this single-VM process on return,
+    // including the console thread when the guest powers off first.
+    use futures::future::{Either, select};
+    let mut console = Some(closed);
+    loop {
+        let event = if let Some(closed) = console.take() {
+            match select(closed, std::pin::pin!(events.recv())).await {
+                Either::Left((result, _)) => {
+                    controller.send(VmControllerRpc::Quit);
+                    result?.map_err(anyhow::Error::msg)?;
+                    continue;
+                }
+                Either::Right((event, closed)) => {
+                    console = Some(closed);
+                    event?
+                }
+            }
+        } else {
+            events.recv().await?
+        };
+        match event {
+            VmControllerEvent::ExitRequested { code } => return Ok(code),
+            VmControllerEvent::WorkerStopped { error: Some(e) }
+            | VmControllerEvent::GuestHalt(e) => anyhow::bail!("{e}"),
+            VmControllerEvent::WorkerStopped { error: None } => {
+                anyhow::ensure!(console.is_none(), "VM stopped unexpectedly");
+                return Ok(0);
+            }
+            VmControllerEvent::VncWorkerStopped { .. } => anyhow::bail!("unexpected VNC worker"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    vm_resource::register_static_resolvers! {
+        disk_layered::resolver::LayeredDiskResolver,
+        disklayer_ram::resolver::RamDiskLayerResolver,
+        disklayer_vhdx::resolver::VhdxDiskLayerResolver,
+        #[cfg(windows)]
+        disk_vhdmp::VhdmpDiskResolver,
+    }
+    use super::*;
+    #[test]
+    fn disposable_devices() {
+        for name in ["base.VHDX", "install.iso"] {
+            let opt = configure(
+                Launch::try_parse_from(["clausvm", name]).unwrap(),
+                "MSVM.fd".into(),
+            )
+            .unwrap();
+            opt.validate_vm_options().unwrap();
+            assert!(!opt.nic && opt.net.is_empty() && !opt.vnc.vnc && opt.single_process);
+            assert_eq!(opt.memory_size(), 4096 << 20);
+            if name.ends_with(".iso") {
+                assert!(opt.disk[0].is_dvd && opt.disk[0].read_only);
+                assert!(matches!(opt.disk[1].kind, DiskCliKind::Memory(_)));
+            } else {
+                assert_eq!(opt.disk.len(), 1);
+                assert!(matches!(opt.disk[0].kind, DiskCliKind::MemoryDiff(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn build_iso_devices_with_and_without_network() {
+        crate::DefaultPool::run_with(async |driver| {
+            let dir = tempfile::tempdir().unwrap();
+            let firmware = dir.path().join("MSVM.fd");
+            let iso = dir.path().join("a,b;example.iso");
+            std::fs::write(&firmware, []).unwrap();
+            std::fs::write(&iso, [0; 4096]).unwrap();
+            for network in [false, true] {
+                let opt = configure(
+                    Launch {
+                        image: iso.clone(),
+                        cpus: 3,
+                        memory: 2048,
+                        network,
+                    },
+                    firmware.clone(),
+                )
+                .unwrap();
+                let mesh = crate::VmmMesh::new(&driver, true).unwrap();
+                let (config, resources) =
+                    crate::vm_config_from_command_line(driver.clone(), &mesh, &opt)
+                        .await
+                        .unwrap();
+                let has = |id: &str| {
+                    config
+                        .vmbus_devices
+                        .iter()
+                        .any(|(_, device)| device.id() == id)
+                };
+                assert!(matches!(config.load_mode, crate::LoadMode::Uefi { .. }));
+                assert_eq!(config.processor_topology.proc_count, 3);
+                assert!(resources.framebuffer_access.is_some());
+                for id in ["keyboard", "mouse", "video", "scsi"] {
+                    assert!(has(id), "{id}");
+                }
+                assert_eq!(has("netvsp"), network);
+                assert_eq!(resources.consomme_rpc.is_some(), network);
+                drop(config);
+                drop(resources);
+                mesh.shutdown().await;
+            }
+        });
+    }
+
+    #[test]
+    fn vhdx_write_is_private_to_one_session() {
+        use disk_backend::resolve::{ResolveDiskParameters, ResolvedDisk};
+        use disklayer_vhdx::io::BlockingFile;
+        use guestmem::GuestMemory;
+        use scsi_buffers::OwnedRequestBuffers;
+        use vm_resource::ResourceResolver;
+        use vmcore::vm_task::{SingleDriverBackend, VmTaskDriverSource};
+
+        crate::DefaultPool::run_with(async |driver| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("base.VHDX");
+            let mut params = vhdx::CreateParams {
+                disk_size: 64 << 20,
+                ..Default::default()
+            };
+            vhdx::create(&BlockingFile::open(&path, false).unwrap(), &mut params)
+                .await
+                .unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let source = VmTaskDriverSource::new(SingleDriverBackend::new(driver.clone()));
+            let resolver = ResourceResolver::new();
+            for session in 0..2 {
+                let opt = configure(
+                    Launch {
+                        image: path.clone(),
+                        cpus: 2,
+                        memory: 1024,
+                        network: false,
+                    },
+                    "MSVM.fd".into(),
+                )
+                .unwrap();
+                let spec = &opt.disk[0];
+                let handle = crate::disk_open(&spec.kind, spec.read_only).await.unwrap();
+                let ResolvedDisk(disk) = resolver
+                    .resolve(
+                        handle,
+                        ResolveDiskParameters {
+                            read_only: spec.read_only,
+                            driver_source: &source,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    disk.sector_count() * u64::from(disk.sector_size()),
+                    64 << 20
+                );
+                let memory = GuestMemory::allocate(512);
+                let read = OwnedRequestBuffers::linear(0, 512, true);
+                let mut buf = [0xff; 512];
+                disk.read_vectored(&read.buffer(&memory), 8).await.unwrap();
+                memory.read_at(0, &mut buf).unwrap();
+                assert_eq!(buf, [0; 512], "old writes survived");
+                if session == 0 {
+                    memory.write_at(0, &[0x5a; 512]).unwrap();
+                    disk.write_vectored(
+                        &OwnedRequestBuffers::linear(0, 512, false).buffer(&memory),
+                        8,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                    memory.write_at(0, &[0; 512]).unwrap();
+                    disk.read_vectored(&read.buffer(&memory), 8).await.unwrap();
+                    memory.read_at(0, &mut buf).unwrap();
+                    assert_eq!(buf, [0x5a; 512]);
+                }
+                drop(disk);
+                assert!(
+                    std::fs::read(&path).unwrap() == before,
+                    "base image changed"
+                );
+            }
+        });
+    }
+}

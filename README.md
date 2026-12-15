@@ -1,1 +1,26 @@
 # clausvm
+
+Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM プレイヤー。起動ごとに新しいメモリ上の書き込み層を使い、終了すると変更が消えます。ネットワークは明示的に指定したときだけ接続します。
+
+**開発中の CLI 版です。** Windows 実機でのビルドとゲスト起動は未確認です。信頼できるテスト用イメージを使用してください。設定 GUI、永続化、スナップショットはありません。
+
+## Windows で試す
+
+1. CPU の仮想化支援機能を BIOS/UEFI で有効にします。「Windows の機能」で「Windows ハイパーバイザー プラットフォーム」(`HypervisorPlatform`) を有効にして再起動します。Home / Pro はそれぞれ検証が必要です。
+2. ビルドには Git、PowerShell 7.3 以降、Rust stable MSVC x64 (1.97 以上)、Visual Studio 2022 C++ デスクトップ開発ツール (v143)、Windows 11 SDK 10.0.26100 以降が必要です。短いパスにチェックアウトし、x64 Developer PowerShell から実行します。初回は GitHub と crates.io に接続します。
+3. リポジトリ直下で次を実行します。
+
+```powershell
+pwsh -File .\scripts\build.ps1
+.\target\portable-debug\clausvm.exe C:\images\alpine.iso
+.\target\portable-debug\clausvm.exe C:\images\base.vhdx --cpus 4 --memory 8192 --network
+```
+
+既定は 2 vCPU、4096 MiB、NIC なし。ISO は読み取り専用 DVD と空の 32 GiB 仮想ディスク、VHDX は読み取り専用のベースと書き込み可能な差分を接続します。UEFI x64 と Hyper-V 合成デバイスに対応したゲストが必要です。ディスクに書いた分だけ追加のホストメモリを使うため、空き容量に注意してください。
+
+ゲスト OS のシャットダウンで終了します。画面の閉じるボタンまたは Alt+F4 で VM を停止します。こちらはゲストの正常なシャットダウンを待ちません。ゲスト内の再起動では差分を維持し、プロセス終了時に破棄します。
+
+`pwsh -File .\scripts\build.ps1 -Release` で最適化版をビルドします。出力先は `target/portable-release/` と `target/clausvm-release.zip` です。実行時は `clausvm.exe` と `MSVM.fd` を同じフォルダに置きます。ゲスト OS は含みません。配布前の依存 DLL とライセンス確認は未完了です。
+
+- [OpenVMM の調査、構成と制約](docs/design.md)
+- [検証手順と実施結果](docs/testing.md)

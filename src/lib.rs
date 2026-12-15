@@ -1,0 +1,126 @@
+//! Launch policy and local console for the Windows OpenVMM frontend.
+use clap::Parser;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+pub mod display;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "clausvm",
+    about = "Start one disposable UEFI guest. Close its window to discard all changes."
+)]
+pub struct Launch {
+    /// Local boot image (.iso or .vhdx)
+    pub image: PathBuf,
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=64))]
+    pub cpus: u32,
+    /// Guest RAM in MiB (additional host memory is used for disk changes)
+    #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u32).range(256..=1048576))]
+    pub memory: u32,
+    /// Attach a user-mode NAT adapter
+    #[arg(long)]
+    pub network: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Boot {
+    Dvd,
+    Overlay,
+}
+
+impl Launch {
+    pub fn boot(&self) -> Result<Boot, &'static str> {
+        match self.image.extension().and_then(|s| s.to_str()) {
+            Some(s) if s.eq_ignore_ascii_case("iso") => Ok(Boot::Dvd),
+            Some(s) if s.eq_ignore_ascii_case("vhdx") => Ok(Boot::Overlay),
+            _ => Err("expected an ISO or VHDX image"),
+        }
+    }
+}
+
+pub fn firmware(exe: &Path) -> PathBuf {
+    exe.with_file_name("MSVM.fd")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    Key { code: u16, down: bool },
+    Pointer { buttons: u8, x: u16, y: u16 },
+}
+
+#[cfg(any(windows, test))]
+fn scan_code(bits: isize) -> u16 {
+    let code = ((bits >> 16) & 0xff) as u16;
+    if bits & (1 << 24) != 0 {
+        code | 0xe000
+    } else {
+        code
+    }
+}
+
+#[cfg(any(windows, test))]
+fn absolute(pixel: i32, size: i32) -> u16 {
+    let last = (size - 1).max(1);
+    (i64::from(pixel.clamp(0, last)) * 0x7fff / i64::from(last)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_isolated() {
+        let vm = Launch::try_parse_from(["clausvm", "test.VHDX"]).unwrap();
+        assert_eq!(vm.boot(), Ok(Boot::Overlay));
+        assert!(!vm.network);
+        assert_eq!((vm.cpus, vm.memory), (2, 4096));
+    }
+
+    #[test]
+    fn path_is_data() {
+        let path = r"C:\vm files\試験,ro;create=8G.iso";
+        let vm = Launch::try_parse_from([
+            "clausvm",
+            path,
+            "--network",
+            "--cpus",
+            "4",
+            "--memory",
+            "2048",
+        ])
+        .unwrap();
+        assert_eq!(vm.image, Path::new(path));
+        assert_eq!(vm.boot(), Ok(Boot::Dvd));
+        assert!(vm.network);
+        assert_eq!((vm.cpus, vm.memory), (4, 2048));
+    }
+
+    #[test]
+    fn reject_invalid_arguments() {
+        for option in [
+            ["--cpus", "0"],
+            ["--memory", "-1"],
+            ["--disk", "file:foo"],
+            ["--memory", "64"],
+        ] {
+            assert!(Launch::try_parse_from(["clausvm", "a.iso", option[0], option[1]]).is_err());
+        }
+        assert!(
+            Launch::try_parse_from(["clausvm", "a.raw"])
+                .unwrap()
+                .boot()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn translate_input() {
+        assert_eq!(scan_code(0x014d0001), 0xe04d);
+        assert_eq!(scan_code(0x001e0001), 0x1e);
+        assert_eq!(absolute(-1, 640), 0);
+        assert_eq!(absolute(639, 640), 0x7fff);
+        assert_eq!(absolute(320, 641), 0x3fff);
+        assert_eq!(absolute(0, 0), 0);
+    }
+}
