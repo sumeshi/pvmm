@@ -7,8 +7,22 @@ Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM �
 ## Windows で試す
 
 1. CPU の仮想化支援機能を BIOS/UEFI で有効にします。「Windows の機能」で「Windows ハイパーバイザー プラットフォーム」(`HypervisorPlatform`) を有効にして再起動します。Home / Pro はそれぞれ検証が必要です。
-2. ビルドには Git、PowerShell 7.3 以降、Rust stable MSVC x64 (1.97 以上)、Visual Studio 2022 C++ デスクトップ開発ツール (v143)、Windows 11 SDK 10.0.26100 以降が必要です。短いパスにチェックアウトし、x64 Developer PowerShell から実行します。初回は GitHub と crates.io に接続します。
-3. リポジトリ直下で次を実行します。
+2. [GitHub Actions の Windows x64](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml) で、対象のコミットの成功した実行を開きます。**Artifacts** の **clausvm-windows-x64** をダウンロードし、ZIP 全体を展開します。EXE の隣に `MSVM.fd` が必要です。
+3. 展開先で PowerShell を開き、手元のイメージのパスを指定します。
+
+```powershell
+.\clausvm.exe --help
+.\clausvm.exe C:\images\alpine.iso
+.\clausvm.exe C:\images\base.vhdx --cpus 4 --memory 8192 --network
+```
+
+ビルドは `main` の更新時（ドキュメントのみの変更を除く）と **Run workflow** からの手動実行時に行います。成果物の保存期間は14日間です。CI では単体・統合テストと ZIP 展開後の `--help` を確認します。ゲストの起動には Windows 11 実機での検証が必要です。
+
+## ローカルでビルドする
+
+ビルドには Git、PowerShell 7.3 以降、Rust stable MSVC x64 (1.97 以上)、Visual Studio 2022 C++ デスクトップ開発ツール (v143)、Windows 11 SDK 10.0.26100 以降が必要です。短いパスにチェックアウトし、x64 Developer PowerShell から実行します。初回は GitHub と crates.io に接続します。
+
+リポジトリ直下で次を実行します。
 
 ```powershell
 pwsh -File .\scripts\build.ps1
