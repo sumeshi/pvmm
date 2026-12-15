@@ -8,7 +8,8 @@
 | OpenVMM 統合 | Linux 上で3件成功。構成、ISO 用デバイスと NIC 有無、VHDX の書き込み・再オープン |
 | 上流 disk_layered / disklayer_ram | Linux 上で6件 / 16件成功 |
 | Windows x64 | フロントエンド、openvmm_entry、openvmm_resources、openvmm_hypervisors とテストの型チェック成功 |
-| Windows EXE、配布 ZIP、Home / Pro 実行 | 未検証。Linux 環境に MSVC lib.exe と Windows SDK がない |
+| Windows EXE、配布 ZIP | [Windows x64 CI](https://github.com/sumeshi/clausvm/actions/runs/49633281007) で Rust テスト、OpenVMM 統合テスト、Release ビルド、ZIP 展開、必要ファイルと `--help` の確認、成果物の保存に成功 |
+| Windows 11 Home / Pro 実機 | 未検証。CI は Windows Server 2025 ランナーを使用 |
 | Alpine / WinPE 起動、実画面・入力、ゲスト I/O、外部通信、強制終了 | 両エディションとも未検証 |
 
 VHDX テストは一時的な 64 MiB の動的イメージを生成し、セクタ 8 を変更して読み戻す。全ハンドルを閉じ、別の差分で再度開いた時に元の値が読めること、各回ともファイル全体が元と一致することを確認する。Linux では Rust の VHDX パーサーを使う。Windows の build.ps1 は同じテストを VHDMP 経由で実行する。構成テストの ISO とファームウェアはダミーで、起動確認は含まない。
