@@ -169,7 +169,7 @@ index 8cc7095..b8b01f7 100644
      MemoryDiff(Box<DiskCliKind>),
      // sql:<path>[;create=<len>]
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..8dc561b 100644
+index e1c74f6..3da0362 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -186,7 +186,7 @@ index e1c74f6..8dc561b 100644
          Err(err) => {
 +            pvmm::diagnostics::record(format_args!("fatal error: {err:#}"));
 +            #[cfg(windows)]
-+            if std::env::args_os().len() == 1 {
++            if std::env::args_os().len() == 1 || pvmm::launcher::has_session() {
 +                pvmm::launcher::error(&format!("{err:#}"));
 +            }
              eprintln!("fatal error: {:?}", err);

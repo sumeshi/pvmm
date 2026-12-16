@@ -25,6 +25,29 @@ mod draw;
 use draw::{Area, Surface};
 
 static SESSION: OnceLock<Launch> = OnceLock::new();
+static TITLE: OnceLock<String> = OnceLock::new();
+static PROGRESS: std::sync::Mutex<(&'static str, u64, u64)> =
+    std::sync::Mutex::new(("Preparing snapshot", 0, 0));
+pub fn progress(stage: &'static str, done: u64, total: u64) {
+    *PROGRESS.lock().unwrap() = (stage, done, total);
+}
+
+pub fn init_session(launch: &Launch) -> io::Result<()> {
+    let _ = SESSION.set(launch.clone());
+    let db = Library::read(&history()?)?;
+    if let Some(m) = db.images.iter().find(|m| m.path == launch.image) {
+        let _ = TITLE.set(m.label());
+    }
+    DISCARD.store(db.always_discard, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+pub(crate) fn guest_title() -> String {
+    format!(
+        "{}  •  {}",
+        TITLE.get().map_or("Disposable VM", String::as_str),
+        APP_NAME
+    )
+}
 type ExportDisk = fn(&Launch, &Path) -> Result<(), String>;
 static EXPORT: OnceLock<ExportDisk> = OnceLock::new();
 static DISCARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -78,30 +101,20 @@ pub fn finish(guest_shutdown: bool, write: SaveDisk) -> io::Result<()> {
     window(Page::Exit {
         guest_shutdown,
         write,
-    })?;
-    Ok(())
+    })
 }
 
 fn saved(path: &Path) {
     if let Some(vm) = SESSION.get() {
-        let result = history().and_then(|file| {
-            library::edit(&file, |db| {
-                db.record(vm, path.to_owned());
-                Ok(())
-            })
-        });
+        let result =
+            history().and_then(|file| library::edit(&file, |db| db.record(vm, path.to_owned())));
         if let Err(e) = result {
             error(&format!(
                 "Snapshot saved, but the history could not be updated.\n{}\n{e}",
                 path.display()
             ));
-            return;
         }
     }
-    notice(
-        &format!("Disk snapshot saved.\n{}", path.display()),
-        MB_ICONINFORMATION,
-    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,6 +136,7 @@ enum Action {
     ZoomIn,
     ZoomOut,
     Fit,
+    Rename,
     Options,
     Settings,
     SnapshotMenu,
@@ -206,6 +220,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
 
 #[derive(Default)]
 struct Ui {
+    children: Vec<(Launch, std::process::Child)>,
     node: usize,
     job: Option<std::thread::JoinHandle<Result<(Action, PathBuf), String>>>,
     network: bool,
@@ -224,6 +239,29 @@ fn inside([x, y, w, h]: Area, (px, py): (i32, i32)) -> bool {
     (x..x + w).contains(&px) && (y..y + h).contains(&py)
 }
 impl Ui {
+    fn session(&self, path: &Path) -> Option<&Launch> {
+        self.children
+            .iter()
+            .map(|(vm, _)| vm)
+            .find(|vm| vm.image.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+    }
+    fn active(&self, path: &Path) -> bool {
+        self.session(path).is_some()
+    }
+    fn spawn(&mut self, vm: Launch) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        if EXPORT.get().is_none() || self.active(&vm.image) {
+            return Ok(());
+        }
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(vm.session_args())
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .spawn()?;
+        self.children.push((vm, child));
+        self.network = false;
+        self.boot_key = false;
+        Ok(())
+    }
     fn hit(&self, p: (i32, i32)) -> Option<Action> {
         self.buttons
             .iter()
@@ -265,6 +303,7 @@ impl Ui {
             .saturating_sub(self.rows.max(1) - 1)
             .max(self.top.min(index));
         *self = Self {
+            children: std::mem::take(&mut self.children),
             top,
             node: db.images.get(index).map_or(0, |m| m.default_node),
             zoom: 0,
@@ -311,36 +350,37 @@ impl Ui {
         match a {
             Options | Settings | SnapshotMenu => {
                 let items = match a {
-                    Options => vec![
-                        (Palette, "Change color"),
-                        (Image, "Open image…"),
-                        (CloneVm, "Clone selected state…"),
-                        (Forget, "Remove from list"),
-                    ],
+                    Options => {
+                        let mut v = vec![(Rename, "Rename VM…")];
+                        if !self.active(&m.path) {
+                            v.push((Forget, "Remove from list"));
+                        }
+                        v
+                    }
                     Settings => {
-                        let mut v = vec![
-                            (
-                                ToggleDiscard,
-                                if db.always_discard {
-                                    "Ask before discarding changes"
-                                } else {
-                                    "Always discard on exit…"
-                                },
-                            ),
-                            (Reset, "Reset session settings"),
-                        ];
-                        if m.path
-                            .extension()
-                            .is_some_and(|x| x.eq_ignore_ascii_case("iso"))
-                        {
-                            v.push((
-                                BootKey,
-                                if self.boot_key {
-                                    "Disable automatic Space key"
-                                } else {
-                                    "Send Space 2 seconds after boot"
-                                },
-                            ));
+                        let mut v = vec![(
+                            ToggleDiscard,
+                            if db.always_discard {
+                                "Ask before discarding changes"
+                            } else {
+                                "Always discard on exit…"
+                            },
+                        )];
+                        if !self.active(&m.path) {
+                            v.push((Reset, "Reset session settings"));
+                            if m.path
+                                .extension()
+                                .is_some_and(|x| x.eq_ignore_ascii_case("iso"))
+                            {
+                                v.push((
+                                    BootKey,
+                                    if self.boot_key {
+                                        "Disable automatic Space key"
+                                    } else {
+                                        "Send Space 2 seconds after boot"
+                                    },
+                                ));
+                            }
                         }
                         v
                     }
@@ -359,8 +399,10 @@ impl Ui {
                         v.push((CloneVm, "Clone as new VM…"));
                         if self.node != 0 {
                             v.push((EditDetails, "Rename and edit description…"));
-                            v.push((Detach, "Remove from history"));
-                            v.push((DeleteSnapshot, "Delete snapshot file…"));
+                            if !self.active(&m.path) {
+                                v.push((Detach, "Remove from history"));
+                                v.push((DeleteSnapshot, "Delete snapshot file…"));
+                            }
                         }
                         v
                     }
@@ -380,10 +422,15 @@ impl Ui {
                 }
             }
             SetDefault => m.default_node = self.node,
+            Rename => match details::edit(hwnd, &m.label(), None) {
+                Ok(Some((title, _))) => m.name = title,
+                Ok(None) => {}
+                Err(e) => error(&e.to_string()),
+            },
             EditDetails if self.node != 0 => {
                 let title = m.title(self.node);
                 let snap = &mut m.snapshots[self.node - 1];
-                match details::edit(hwnd, &title, &snap.description) {
+                match details::edit(hwnd, &title, Some(&snap.description)) {
                     Ok(Some((name, desc))) => {
                         snap.name = name;
                         snap.description = desc;
@@ -475,7 +522,7 @@ impl Ui {
                 self.pan = (0, 0);
                 self.zoom = 0;
             }
-            Start => {
+            Start if !self.active(&m.path) => {
                 let mut vm = m.launch(self.node, self.network);
                 if self.boot_key {
                     vm.boot_key_ms = Some(2000);
@@ -559,22 +606,29 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
+fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<()> {
     let mut ui = Ui::default();
     let exit = matches!(page, Page::Exit { .. });
     if let Page::Launcher(db) = &page {
         ui.reset(db);
     }
 
+    let mut previous = match &page {
+        Page::Launcher(db) if EXPORT.get().is_some() => Some((history()?, (**db).clone())),
+        _ => None,
+    };
     let mut down = None;
     let mut drag = None;
     let mut msg = MSG::default();
     // SAFETY: the HWND and paint resources are owned by the current UI thread.
     unsafe {
+        if previous.is_some() && SetTimer(hwnd, 2, 600, None) == 0 {
+            return Err(io::Error::last_os_error());
+        }
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
                 -1 => return Err(io::Error::last_os_error()),
-                0 => return Ok(None),
+                0 => return Ok(()),
                 _ => {}
             }
             let mut rect = RECT::default();
@@ -605,13 +659,16 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
                 }
                 WM_TIMER if msg.wParam == 1 => {
                     if !ui.job.as_ref().is_some_and(|task| task.is_finished()) {
+                        if exit {
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
                         continue;
                     }
                     KillTimer(hwnd, 1);
                     match ui.job.take().unwrap().join() {
                         Ok(Ok((Save, path))) => {
                             saved(&path);
-                            return Ok(None);
+                            return Ok(());
                         }
                         Ok(Ok((CloneVm, path))) => {
                             if let Page::Launcher(db) = &mut page {
@@ -642,7 +699,38 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
                     DispatchMessageW(&msg);
                     continue;
                 }
-                WM_APP if !exit => return Ok(None),
+                WM_TIMER if msg.wParam == 2 => {
+                    let (Page::Launcher(db), Some((file, last))) = (&mut page, &mut previous)
+                    else {
+                        continue;
+                    };
+                    if ui.children.is_empty() {
+                        continue;
+                    }
+                    let count = ui.children.len();
+                    ui.children
+                        .retain_mut(|(_, child)| !matches!(child.try_wait(), Ok(Some(_))));
+                    let mut changed = count != ui.children.len();
+                    if let Ok(latest) = Library::read(file)
+                        && latest != **db
+                        && **db == *last
+                    {
+                        **db = latest;
+                        *last = (**db).clone();
+                        ui.zoom = 0;
+                        changed = true;
+                    }
+                    if !changed {
+                        continue;
+                    }
+                }
+                WM_APP if !exit => {
+                    if ui.children.is_empty() {
+                        return Ok(());
+                    }
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                    continue;
+                }
                 WM_DROPFILES => {
                     let Page::Launcher(db) = &mut page else {
                         continue;
@@ -667,7 +755,10 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
                         ui.palette = false;
                         ui.focus = Some(Palette);
                     }
-                    VK_ESCAPE if !exit => return Ok(None),
+                    VK_ESCAPE if !exit => {
+                        PostMessageW(hwnd, WM_APP, 0, 0);
+                        continue;
+                    }
                     VK_TAB if !ui.buttons.is_empty() => {
                         let backwards = GetKeyState(VK_SHIFT as i32) < 0;
                         let mut choices = Vec::new();
@@ -757,16 +848,19 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
             if let Some(a) = action {
                 match &mut page {
                     Page::Launcher(db) => {
-                        if let Some(vm) = ui.activate(hwnd, db, a) {
-                            return Ok(Some(vm));
+                        if let Some(vm) = ui.activate(hwnd, db, a)
+                            && let Err(e) = ui.spawn(vm)
+                        {
+                            error(&format!("Could not start the VM.\n{e}"));
                         }
                     }
                     Page::Exit { write, .. } => match a {
-                        Discard => return Ok(None),
+                        Discard => return Ok(()),
                         Save => {
                             ui.focus = None;
                             if let Some(path) = choose(hwnd, Save) {
                                 let write = *write;
+                                progress("Preparing snapshot", 0, 0);
                                 ui.start_job(hwnd, Save, path, write);
                             }
                         }
@@ -780,12 +874,24 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
                     ui.hot = None;
                 }
             }
+            if let (Page::Launcher(db), Some((file, last))) = (&mut page, &mut previous)
+                && **db != *last
+            {
+                match db.commit(file, last) {
+                    Ok(()) => *last = (**db).clone(),
+                    Err(e) => {
+                        **db = last.clone();
+                        ui.reset(db);
+                        error(&format!("Could not update the launcher history.\n{e}"));
+                    }
+                }
+            }
             InvalidateRect(hwnd, null_mut(), 0);
         }
     }
 }
 
-fn window(page: Page<'_>) -> io::Result<Option<Launch>> {
+fn window(page: Page<'_>) -> io::Result<()> {
     // SAFETY: class and procedure remain valid until process exit.
     unsafe {
         let exit = matches!(page, Page::Exit { .. });
@@ -830,7 +936,12 @@ fn window(page: Page<'_>) -> io::Result<Option<Launch>> {
                 WS_EX_ACCEPTFILES
             },
             class.lpszClassName,
-            wide(APP_NAME).as_ptr(),
+            wide(if exit {
+                TITLE.get().map_or(APP_NAME, String::as_str)
+            } else {
+                APP_NAME
+            })
+            .as_ptr(),
             style,
             area.left + ((area.right - area.left - width) / 2).max(0),
             area.top + ((area.bottom - area.top - height) / 2).max(0),
@@ -858,21 +969,25 @@ fn window(page: Page<'_>) -> io::Result<Option<Launch>> {
     }
 }
 
-pub fn show(export: ExportDisk) -> io::Result<Option<Launch>> {
-    // SAFETY: CLI invocations never enter the launcher.
+pub fn show(export: ExportDisk) -> io::Result<()> {
+    // SAFETY: only the top-level launcher detaches from the console.
     unsafe {
         FreeConsole();
     }
     let _ = EXPORT.set(export);
-    let vm = library::edit(&history()?, |db| {
-        let vm = window(Page::Launcher(db))?;
-        DISCARD.store(db.always_discard, std::sync::atomic::Ordering::Relaxed);
-        Ok(vm)
-    })?;
-    if let Some(launch) = &vm {
-        let _ = SESSION.set(launch.clone());
-    }
-    Ok(vm)
+    let file = history()?;
+    // Only one editor per portable folder. The history lock remains available
+    // to guest processes, including while a modal dialog is open.
+    let owner = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file.with_extension("ui.lock"))?;
+    owner
+        .try_lock()
+        .map_err(|_| io::Error::other("The launcher is already open."))?;
+    let mut db = Library::read(&file)?;
+    window(Page::Launcher(&mut db))
 }
 
 /// Used only by the standalone example. All changes stay in memory.

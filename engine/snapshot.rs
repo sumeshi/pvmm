@@ -33,7 +33,16 @@ struct Session {
 }
 static SESSION: OnceLock<Session> = OnceLock::new();
 
-fn digest(mut input: impl Read) -> std::io::Result<[u8; 32]> {
+type Progress = fn(&'static str, u64, u64);
+fn quiet(_: &'static str, _: u64, _: u64) {}
+
+fn digest(input: impl Read) -> std::io::Result<[u8; 32]> {
+    hash_input(input, 0, quiet)
+}
+
+fn hash_input(mut input: impl Read, total: u64, report: Progress) -> std::io::Result<[u8; 32]> {
+    let mut done = 0;
+    report("Checking base image", done, total);
     let mut hash = Sha256::new();
     let mut buf = vec![0; 256 * 1024];
     loop {
@@ -42,19 +51,21 @@ fn digest(mut input: impl Read) -> std::io::Result<[u8; 32]> {
             return Ok(hash.finalize().into());
         }
         hash.update(&buf[..n]);
+        done += n as u64;
+        report("Checking base image", done, total);
     }
 }
 
 impl Session {
     // The base handle denies writes and replacement throughout the session.
     // Only hash it if the user actually restores or saves a snapshot.
-    fn identity(&self) -> anyhow::Result<[u8; 32]> {
+    fn identity(&self, report: Progress) -> anyhow::Result<[u8; 32]> {
         if let Some(hash) = self.identity.get() {
             return Ok(*hash);
         }
         let mut file = &self.base;
         file.rewind()?;
-        let hash = digest(file)?;
+        let hash = hash_input(file, file.metadata()?.len(), report)?;
         Ok(*self.identity.get_or_init(|| hash))
     }
 }
@@ -110,20 +121,58 @@ pub fn finish() -> anyhow::Result<Option<&'static Path>> {
 /// The player calls this after power-off or after the worker has stopped.
 /// Keep the layer alive across failed attempts and never replace an existing file.
 pub fn save_to(path: &Path) -> anyhow::Result<()> {
+    save_with_progress(path, quiet)
+}
+
+/// Report byte counts for each phase. Only a successful return means the file is published.
+pub fn save_with_progress(path: &Path, report: fn(&'static str, u64, u64)) -> anyhow::Result<()> {
     let session = SESSION.get().context("missing snapshot session")?;
     let disk = session
         .disk
         .get()
         .context("snapshot disk was not attached")?;
-    disk.write(path, session.identity()?)
+    disk.write(path, session.identity(report)?, report)
+}
+
+// Hash the bytes actually written, including short writes. Buffer above this
+// writer so large deltas need only one sequential pass and no second disk read.
+struct Output<'a> {
+    file: &'a mut File,
+    hash: Sha256,
+    done: u64,
+    total: u64,
+    report: Progress,
+}
+impl Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.hash.update(&buf[..n]);
+        self.done += n as u64;
+        (self.report)("Writing disk changes", self.done, self.total);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 impl Disk {
-    fn write(&self, path: &Path, identity: [u8; 32]) -> anyhow::Result<()> {
+    fn write(&self, path: &Path, identity: [u8; 32], report: Progress) -> anyhow::Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("missing folder")?)?;
-        {
+        let hash = {
             let state = self.state.read();
-            let mut out = BufWriter::new(&mut temp);
+            let total = 68 + (8 + u64::from(self.size)) * state.data.len() as u64;
+            report("Writing disk changes", 0, total);
+            let mut out = BufWriter::with_capacity(
+                1024 * 1024,
+                Output {
+                    file: temp.as_file_mut(),
+                    hash: Sha256::new(),
+                    done: 0,
+                    total,
+                    report,
+                },
+            );
             out.write_all(MAGIC)?;
             out.write_all(&identity)?;
             out.write_all(&self.size.to_le_bytes())?;
@@ -139,9 +188,11 @@ impl Disk {
                 out.write_all(data)?;
             }
             out.flush()?;
-        }
-        temp.rewind()?;
-        let hash = digest(&mut temp)?;
+            let output = out.into_inner().map_err(|e| e.into_error())?;
+            ensure!(output.done == total, "snapshot length mismatch");
+            output.hash.finalize()
+        };
+        report("Finalizing snapshot", 0, 0);
         temp.write_all(&hash)?;
         temp.as_file().sync_all()?;
         temp.persist_noclobber(path)?;
@@ -283,7 +334,7 @@ impl LayerAttach for SnapshotLayer {
             size: layer.sector_size,
         };
         if let Some(path) = &session.restore {
-            disk.restore(path, session.identity()?)
+            disk.restore(path, session.identity(quiet)?)
                 .context("restore disk snapshot")?;
         }
         session
@@ -331,7 +382,7 @@ mod tests {
                     .insert(index, vec![index as u8; size as usize].into());
             }
             let file = path.with_extension(size.to_string());
-            disk.write(&file, [0; 32]).unwrap();
+            disk.write(&file, [0; 32], quiet).unwrap();
             let mut records = Records::open(&file, [0; 32], size, 65536 / u64::from(size)).unwrap();
             let mut buf = Vec::new();
             let limit = 2 * size as usize;
@@ -364,9 +415,23 @@ mod tests {
                 .data
                 .insert(4, vec![9; size as usize].into());
             let path = path.with_extension(size.to_string());
-            disk.write(&path, [1; 32]).unwrap();
+            static STEPS: std::sync::Mutex<Vec<(&str, u64, u64)>> =
+                std::sync::Mutex::new(Vec::new());
+            disk.write(&path, [1; 32], |stage, done, total| {
+                STEPS.lock().unwrap().push((stage, done, total));
+            })
+            .unwrap();
             let original = std::fs::read(&path).unwrap();
-            assert!(disk.write(&path, [2; 32]).is_err());
+            let len = original.len() - 32;
+            assert_eq!(digest(&original[..len]).unwrap(), original[len..]);
+            let steps = std::mem::take(&mut *STEPS.lock().unwrap());
+            assert_eq!(steps[0], ("Writing disk changes", 0, len as u64));
+            assert_eq!(
+                steps[steps.len() - 2],
+                ("Writing disk changes", len as u64, len as u64)
+            );
+            assert_eq!(steps.last(), Some(&("Finalizing snapshot", 0, 0)));
+            assert!(disk.write(&path, [2; 32], quiet).is_err());
             assert!(new().restore(&path, [2; 32]).is_err());
             for _ in 0..2 {
                 let copy = new();

@@ -61,7 +61,7 @@ impl Window {
             if RegisterClassW(&class) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let title: Vec<_> = format!("{}  •  Disposable VM\0", crate::APP_NAME)
+            let title: Vec<_> = format!("{}\0", crate::launcher::guest_title())
                 .encode_utf16()
                 .collect();
             let hwnd = CreateWindowExW(

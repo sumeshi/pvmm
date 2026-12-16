@@ -18,12 +18,6 @@ const HOVER: u32 = 0x393747;
 fn rgb(c: u32) -> u32 {
     c.swap_bytes() >> 8
 }
-fn name(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
 fn stat(path: &Path) -> (String, String) {
     let Ok(info) = path.metadata() else {
         return (String::new(), "File not found".into());
@@ -95,6 +89,7 @@ impl<'a> Surface<'a> {
             SetViewportExtEx(back, factor, factor, null_mut());
             SetBkMode(back, TRANSPARENT as i32);
             ui.buttons.clear();
+            ui.graph = [0; 4];
             let mut view = Self { dc: back, w, h, ui };
             match page {
                 Page::Launcher(db) => view.draw(db),
@@ -176,11 +171,8 @@ impl<'a> Surface<'a> {
             } else {
                 w!("Segoe UI")
             };
-            let weight = if !icon && (sz >= 16 || c == FG || c == ACCENT) {
-                600
-            } else {
-                400
-            };
+            // Hover changes color only. The filename must keep the same metrics.
+            let weight = if !icon && sz >= 15 { 600 } else { 400 };
             let font = CreateFontW(
                 -sz.abs(),
                 0,
@@ -234,14 +226,21 @@ impl<'a> Surface<'a> {
     fn exit_prompt(&mut self, guest_shutdown: bool) {
         self.panel([0, 0, self.w, self.h], 0, BG, BG);
         if self.ui.job.is_some() {
-            self.text([28, 50, 440, 40], "Saving disk snapshot…", 22, FG, false);
-            self.text(
-                [28, 96, 440, 28],
-                "Large images may take a few minutes. Keep PVMM open.",
-                15,
-                SUB,
-                false,
-            );
+            let (stage, done, total) = *PROGRESS.lock().unwrap();
+            self.text([28, 32, 440, 40], "Saving disk snapshot…", 22, FG, false);
+            let label = if let Some(total) = std::num::NonZeroU64::new(total) {
+                let total = total.get();
+                let percent = done.min(total) * 100 / total;
+                self.panel([28, 126, 430, 6], 3, EDGE, EDGE);
+                let width = (430 * done.min(total) / total) as i32;
+                if width > 0 {
+                    self.panel([28, 126, width, 6], 3, ACCENT, ACCENT);
+                }
+                format!("{stage}   ·   {percent}%")
+            } else {
+                stage.to_string()
+            };
+            self.text([28, 80, 440, 28], &label, 15, SUB, false);
             return;
         }
         self.text([28, 21, 440, 36], "Save disk changes?", 22, FG, false);
@@ -300,10 +299,13 @@ impl<'a> Surface<'a> {
             } else if hot {
                 self.panel(area, 8, BUTTON, BUTTON);
             }
+            if self.ui.active(&m.path) {
+                self.dot(206, y + 24, 4, 0x61d6a7);
+            }
             self.dot(38, y + 24, 7, COLORS[m.color]);
             self.text(
-                [60, y, 149, 48],
-                &name(&m.path),
+                [60, y, 136, 48],
+                &m.label(),
                 15,
                 if i == db.current { FG } else { 0xd4d5df },
                 false,
@@ -327,27 +329,11 @@ impl<'a> Surface<'a> {
         let Some(m) = db.images.get(db.current) else {
             let cx = (w + 236) / 2;
             let y = h / 2;
-            self.text([cx - 200, y - 121, 400, 46], "PVMM", 32, FG, true);
-            self.text([cx - 200, y - 75, 400, 30], "Portable VMM", 15, SUB, true);
-            let area = [cx - 253, y - 12, 506, 134];
-            let hot = self.control(Image, area);
-            self.panel(
-                area,
-                14,
-                if hot { HOVER } else { CARD },
-                if hot { ACCENT } else { EDGE },
-            );
+            self.text([cx - 200, y - 42, 400, 46], "PVMM", 32, FG, true);
             self.text(
-                [cx - 230, y + 11, 460, 44],
-                "+    Open image",
-                18,
-                ACCENT,
-                true,
-            );
-            self.text(
-                [cx - 230, y + 56, 460, 34],
-                "Drop an ISO or VHDX file here",
-                14,
+                [cx - 200, y + 5, 400, 30],
+                "No virtual machines yet",
+                15,
                 SUB,
                 true,
             );
@@ -363,7 +349,7 @@ impl<'a> Surface<'a> {
         let hot = self.control(Palette, [272, 35, 62, 62]);
         self.dot(303, 66, 30, if hot { HOVER } else { BUTTON });
         self.dot(303, 66, 17, COLORS[m.color]);
-        let title = name(&m.path);
+        let title = m.label();
         let limit = w - 650;
         let tw = (title
             .chars()
@@ -372,8 +358,15 @@ impl<'a> Surface<'a> {
             + 5)
         .min(limit);
         self.text([352, 34, tw, 38], &title, 27, FG, false);
-        self.dot(365 + tw, 54, 4, 0x9596a5);
-        self.text([376 + tw, 37, 58, 34], "Stopped", 13, SUB, false);
+        let active = self.ui.active(&m.path);
+        self.dot(365 + tw, 54, 4, if active { 0x61d6a7 } else { 0x9596a5 });
+        self.text(
+            [376 + tw, 37, 58, 34],
+            if active { "Active" } else { "Stopped" },
+            13,
+            SUB,
+            false,
+        );
         self.text([352, 74, 17, 23], "\u{eda2}", -14, SUB, true);
         let hot = self.control(Image, [376, 73, w - 625, 27]);
         self.text(
@@ -386,10 +379,12 @@ impl<'a> Surface<'a> {
             if hot { ACCENT } else { SUB },
             false,
         );
-        self.button(Start, [w - 194, 46, 108, 40], "▶   Start", 15);
+        if !active {
+            self.button(Start, [w - 194, 46, 108, 40], "▶   Start", 15);
+        }
         self.button(Options, [w - 76, 46, 40, 40], "\u{e712}", -17);
         self.resources(m);
-        self.snapshots(m);
+        self.snapshots(m, db.always_discard);
         self.text(
             [w - 470, h - 54, 434, 36],
             if db.always_discard {
@@ -412,6 +407,7 @@ impl<'a> Surface<'a> {
         }
         if self.ui.palette {
             self.ui.buttons.clear();
+            self.ui.graph = [0; 4];
             self.panel([269, 102, 229, 103], 12, BUTTON, 0x525360);
             for (i, &c) in COLORS.iter().enumerate() {
                 let x = 299 + (i % 5) as i32 * 42;
@@ -429,6 +425,7 @@ impl<'a> Surface<'a> {
     }
 
     fn resources(&mut self, m: &Machine) {
+        let network = self.ui.session(&m.path).map(|vm| vm.network);
         let width = (self.w - 308) / 3;
         self.panel([272, 132, self.w - 308, 115], 12, CARD, EDGE);
         for (i, (glyph, label)) in [
@@ -458,6 +455,9 @@ impl<'a> Surface<'a> {
                     (format!("{} GB", m.ram / 1024), RamDown, RamUp)
                 };
                 self.text([x, 187, width - 121, 36], &value, 18, FG, false);
+                if network.is_some() {
+                    continue;
+                }
                 let left = x + width - 116;
                 self.panel([left, 191, 68, 29], 6, BUTTON, 0x41424a);
                 self.panel([left + 34, 197, 1, 17], 0, 0x464751, 0x464751);
@@ -473,8 +473,8 @@ impl<'a> Surface<'a> {
                     );
                 }
             } else {
-                let on = self.ui.network;
-                let hot = self.control(Network, [x - 10, 148, width - 29, 85]);
+                let on = network.unwrap_or(self.ui.network);
+                let hot = network.is_none() && self.control(Network, [x - 10, 148, width - 29, 85]);
                 self.text(
                     [x, 187, 85, 36],
                     if on { "On" } else { "Off" },
@@ -482,6 +482,9 @@ impl<'a> Surface<'a> {
                     if on { ACCENT } else { FG },
                     false,
                 );
+                if network.is_some() {
+                    continue;
+                }
                 let sx = x + width - 88;
                 self.panel(
                     [sx, 194, 40, 22],
@@ -510,7 +513,7 @@ impl<'a> Surface<'a> {
             DeleteObject(pen);
         }
     }
-    fn snapshots(&mut self, m: &Machine) {
+    fn snapshots(&mut self, m: &Machine, discard: bool) {
         let w = self.w;
         let gh = self.h - 472;
         let gw = w - 308;
@@ -521,7 +524,24 @@ impl<'a> Surface<'a> {
             self.dot(x, y, 1, BG);
         }
         self.text([302, 278, 246, 36], "Snapshots", 18, FG, false);
-        self.button(Restore, [w - 172, 278, 136, 36], "Open snapshot", 14);
+        self.button(SnapshotMenu, [w - 76, 278, 40, 36], "\u{e712}", -17);
+        if m.snapshots.is_empty() {
+            let y = 329 + (gh + 79) / 2;
+            self.panel([272, 329, gw, gh + 79], 12, CARD, EDGE);
+            self.text([272, y - 32, gw, 30], "No snapshots yet", 16, FG, true);
+            self.text(
+                [272, y, gw, 28],
+                if discard {
+                    "Enable “Ask before discarding changes” in Settings to save snapshots."
+                } else {
+                    "Shut down the guest, then choose Save snapshot."
+                },
+                14,
+                SUB,
+                true,
+            );
+            return;
+        }
         let graph = [272, 329, gw, gh];
         self.ui.graph = graph;
         self.panel([272, 329, gw, gh + 79], 12, CARD, EDGE);
@@ -668,38 +688,73 @@ impl<'a> Surface<'a> {
         self.panel([392, y + 8, 1, 15], 0, EDGE, EDGE);
         let disk = m.disk(self.ui.node);
         let footer = 329 + gh;
-        self.panel([292, footer + 21, 36, 36], 9, 0x312d42, 0x312d42);
-        self.text([292, footer + 21, 36, 36], "\u{e8b7}", -17, ACCENT, true);
         let label = m.title(self.ui.node);
         let description = if self.ui.node == 0 {
-            ""
+            "Original read-only image"
         } else {
             &m.snapshots[self.ui.node - 1].description
         };
-        self.text([341, footer + 13, w - 600, 26], &label, 15, FG, false);
+        self.text([292, footer + 12, w - 573, 26], &label, 15, FG, false);
         self.text(
-            [341, footer + 39, w - 600, 24],
-            &if description.is_empty() {
-                stat(disk).1
-            } else {
-                format!(
-                    "{}   ·   {}",
-                    description.replace(['\r', '\n'], " "),
-                    stat(disk).1
-                )
-            },
+            [w - 267, footer + 12, 219, 26],
+            &stat(disk).1,
+            13,
+            SUB,
+            true,
+        );
+        self.text(
+            [292, footer + 39, w - 350, 24],
+            &description.replace(['\r', '\n'], " "),
             13,
             SUB,
             false,
         );
-        if self.ui.node > 0 {
-            self.button(
-                Start,
-                [w - 245, footer + 21, 146, 36],
-                "Restore and start",
-                14,
-            );
-        }
-        self.button(SnapshotMenu, [w - 87, footer + 21, 35, 36], "\u{e712}", -15);
     }
+}
+
+pub(super) fn editor_button(dc: HDC, r: RECT, save: bool, focus: bool) {
+    let a = if save { Save } else { Discard };
+    let mut ui = Ui {
+        focus: focus.then_some(a),
+        ..Default::default()
+    };
+    let mut surface = Surface {
+        dc,
+        w: r.right,
+        h: r.bottom,
+        ui: &mut ui,
+    };
+    unsafe {
+        SetBkMode(dc, TRANSPARENT as i32);
+    }
+    let area = [0, 0, r.right, r.bottom];
+    surface.panel(area, 0, BG, BG);
+    surface.button(
+        a,
+        area,
+        if save { "Save" } else { "Cancel" },
+        (r.bottom * 2 / 5).max(12),
+    );
+}
+
+pub(super) fn editor_panel(dc: HDC, r: RECT, field: bool) {
+    let mut ui = Ui::default();
+    let surface = Surface {
+        dc,
+        w: r.right,
+        h: r.bottom,
+        ui: &mut ui,
+    };
+    let pad = if field { (r.right - r.left) / 45 } else { 0 };
+    surface.panel(
+        [
+            r.left - pad,
+            r.top - pad,
+            r.right - r.left + 2 * pad,
+            r.bottom - r.top + 2 * pad,
+        ],
+        if field { 8 } else { 0 },
+        if field { BUTTON } else { BG },
+        if field { EDGE } else { BG },
+    );
 }

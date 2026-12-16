@@ -12,7 +12,7 @@ pub const COLORS: [u32; 10] = [
     0xadb5c7,
 ];
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Library {
     pub images: Vec<Machine>,
     pub current: usize,
@@ -20,8 +20,10 @@ pub(crate) struct Library {
     pub always_discard: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Machine {
+    #[serde(default)]
+    pub name: String,
     pub path: PathBuf,
     pub color: usize,
     pub cpu: u32,
@@ -31,7 +33,7 @@ pub(crate) struct Machine {
     pub default_node: usize,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub path: PathBuf,
     // 0 is the base, snapshot numbers start at 1.
@@ -43,6 +45,17 @@ pub(crate) struct Snapshot {
 }
 
 impl Machine {
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            self.path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            self.name.clone()
+        }
+    }
     pub fn disk(&self, node: usize) -> &Path {
         if node == 0 {
             &self.path
@@ -64,7 +77,16 @@ impl Machine {
     }
     pub fn title(&self, node: usize) -> String {
         if node == 0 {
-            return "Base image".into();
+            return if self
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("iso"))
+            {
+                "Original ISO"
+            } else {
+                "Original VHDX"
+            }
+            .into();
         }
         let snap = &self.snapshots[node - 1];
         if snap.name.is_empty() {
@@ -144,6 +166,7 @@ impl Library {
             .position(|m| m.path == path)
             .unwrap_or_else(|| {
                 self.images.push(Machine {
+                    name: String::new(),
                     path,
                     color: self.images.len() % COLORS.len(),
                     cpu: 2,
@@ -154,7 +177,7 @@ impl Library {
                 self.images.len() - 1
             });
     }
-    pub fn record(&mut self, launch: &Launch, path: PathBuf) {
+    pub fn record(&mut self, launch: &Launch, path: PathBuf) -> io::Result<()> {
         if let Some(m) = self.images.iter_mut().find(|m| m.path == launch.image) {
             let parent = m
                 .snapshots
@@ -162,7 +185,35 @@ impl Library {
                 .position(|s| Some(&s.path) == launch.restore.as_ref())
                 .map_or(0, |i| i + 1);
             m.attach(path, parent);
+            Ok(())
+        } else {
+            Err(io::Error::other("The VM is no longer in the launcher."))
         }
+    }
+    // One launcher edits settings. Guest processes can only append snapshots.
+    // Reconcile saves completed while a modal dialog or export was open.
+    pub fn commit(&mut self, file: &Path, previous: &Library) -> io::Result<()> {
+        edit(file, |disk| {
+            for machine in &mut self.images {
+                let Some(old) = previous.images.iter().find(|m| m.path == machine.path) else {
+                    continue;
+                };
+                let Some(current) = disk.images.iter().find(|m| m.path == machine.path) else {
+                    continue;
+                };
+                for snap in current.snapshots.iter().skip(old.snapshots.len()) {
+                    let parent = current.disk(snap.parent);
+                    let node = machine
+                        .snapshots
+                        .iter()
+                        .position(|s| s.path == parent)
+                        .map_or(0, |i| i + 1);
+                    machine.attach(snap.path.clone(), node);
+                }
+            }
+            *disk = self.clone();
+            Ok(())
+        })
     }
     // Keep runtime paths absolute. Only paths inside the portable folder
     // are relative in the JSON, independent of the working directory.
@@ -250,8 +301,7 @@ pub(crate) fn edit<T>(
         .truncate(false)
         .write(true)
         .open(file.with_extension("lock"))?;
-    lock.try_lock()
-        .map_err(|_| io::Error::other("Another window is editing the launcher history."))?;
+    lock.lock()?;
     let mut db = Library::read(file)?;
     let result = operation(&mut db)?;
     db.write(file)?;
@@ -283,8 +333,8 @@ mod tests {
         );
         edit(&file, |db| {
             assert_eq!(db.images[0].snapshots.len(), 1);
-            db.record(&vm, "B.pvmm".into());
-            db.record(&vm, "C.pvmm".into());
+            db.record(&vm, "B.pvmm".into())?;
+            db.record(&vm, "C.pvmm".into())?;
             Ok(())
         })
         .unwrap();
@@ -300,6 +350,33 @@ mod tests {
         );
         m.forget(1);
         assert_eq!(m.layout(), [(0, 1), (1, 0), (1, 2)]);
+    }
+    #[test]
+    fn concurrent_saves_survive_rename_and_reindex() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("launcher.json");
+        let mut old = Library::default();
+        old.select(dir.path().join("a.iso"));
+        old.images[0].attach(dir.path().join("first.pvmm"), 0);
+        old.images[0].attach(dir.path().join("second.pvmm"), 0);
+        old.select(dir.path().join("b.vhdx"));
+        old.write(&file).unwrap();
+        std::thread::scope(|scope| {
+            for (i, m) in old.images.iter().enumerate() {
+                let vm = m.launch(if i == 0 { 2 } else { 0 }, false);
+                let path = dir.path().join(format!("save{i}.pvmm"));
+                let file = &file;
+                scope.spawn(move || edit(file, |db| db.record(&vm, path)).unwrap());
+            }
+        });
+        let mut edited = old.clone();
+        edited.images[0].name = "Test VM".into();
+        edited.images[0].forget(1);
+        edited.commit(&file, &old).unwrap();
+        let result = Library::read(&file).unwrap();
+        assert_eq!(result.images[0].label(), "Test VM");
+        assert_eq!(result.images[0].snapshots[1].parent, 1);
+        assert_eq!(result.images[1].snapshots.len(), 1);
     }
     #[test]
     fn portable_defaults_and_metadata_follow_the_folder() {

@@ -19,7 +19,7 @@ pub mod launcher;
 )]
 pub struct Launch {
     /// Ask whether to keep disk changes when the GUI session ends.
-    #[arg(skip)]
+    #[arg(long = "gui-session", hide = true, conflicts_with = "save")]
     pub ask_on_exit: bool,
     /// Local boot image (.iso or .vhdx)
     pub image: PathBuf,
@@ -52,6 +52,28 @@ pub enum Boot {
 }
 
 impl Launch {
+    #[cfg(any(windows, test))]
+    fn session_args(&self) -> Vec<std::ffi::OsString> {
+        let mut args = vec![
+            "--gui-session".into(),
+            "--cpus".into(),
+            self.cpus.to_string().into(),
+            "--memory".into(),
+            self.memory.to_string().into(),
+        ];
+        if self.network {
+            args.push("--network".into());
+        }
+        if let Some(ms) = self.boot_key_ms {
+            args.extend(["--boot-key-ms".into(), ms.to_string().into()]);
+        }
+        if let Some(path) = &self.restore {
+            args.extend(["--restore".into(), path.as_os_str().to_owned()]);
+        }
+        args.extend(["--".into(), self.image.as_os_str().to_owned()]);
+        args
+    }
+
     pub fn boot(&self) -> Result<Boot, &'static str> {
         match self.image.extension().and_then(|s| s.to_str()) {
             Some(s) if s.eq_ignore_ascii_case("iso") => Ok(Boot::Dvd),
@@ -93,6 +115,32 @@ fn absolute(pixel: i32, size: i32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_session_preserves_arguments() {
+        let vm = Launch::try_parse_from([
+            "pvmm",
+            "--boot-key-ms",
+            "1500",
+            "--network",
+            "--cpus",
+            "4",
+            "--memory",
+            "8192",
+            "--restore",
+            "C:/Images/hello world.pvmm",
+            "C:/Images/live, test.iso",
+        ])
+        .unwrap();
+        let next = Launch::try_parse_from(std::iter::once("pvmm".into()).chain(vm.session_args()))
+            .unwrap();
+        assert!(next.ask_on_exit && next.network && next.save.is_none());
+        assert_eq!(
+            (next.cpus, next.memory, next.boot_key_ms),
+            (4, 8192, Some(1500))
+        );
+        assert_eq!((next.image, next.restore), (vm.image, vm.restore));
+    }
 
     #[test]
     fn defaults_are_isolated() {

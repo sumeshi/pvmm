@@ -95,5 +95,6 @@ jobs:
             ${{ runner.temp }}/pvmm/
             !${{ runner.temp }}/pvmm/launcher.json
             !${{ runner.temp }}/pvmm/launcher.lock
+            !${{ runner.temp }}/pvmm/launcher.ui.lock
           if-no-files-found: error
           retention-days: 14

@@ -84,13 +84,14 @@ fn export_disk(launch: &Launch, dest: &std::path::Path) -> anyhow::Result<()> {
 pub fn parse_launch() -> anyhow::Result<Launch> {
     #[cfg(windows)]
     if std::env::args_os().len() == 1 {
-        match pvmm::launcher::show(|vm, path| export_disk(vm, path).map_err(|e| format!("{e:#}")))?
-        {
-            Some(launch) => return Ok(launch),
-            None => std::process::exit(0),
-        }
+        pvmm::launcher::show(|vm, path| export_disk(vm, path).map_err(|e| format!("{e:#}")))?;
+        std::process::exit(0);
     }
     let launch = Launch::parse();
+    #[cfg(windows)]
+    if launch.ask_on_exit {
+        pvmm::launcher::init_session(&launch)?;
+    }
     if launch.debug {
         pvmm::diagnostics::start().context("create debug log in current directory")?;
         pvmm::diagnostics::record(format_args!(
@@ -355,7 +356,8 @@ fn finish_session(guest_shutdown: bool) -> anyhow::Result<()> {
     use disklayer_ram::snapshot;
     if pvmm::launcher::has_session() {
         pvmm::launcher::finish(guest_shutdown, |path| {
-            snapshot::save_to(path).map_err(|e| format!("{e:#}"))
+            snapshot::save_with_progress(path, pvmm::launcher::progress)
+                .map_err(|e| format!("{e:#}"))
         })?;
     } else if guest_shutdown {
         if let Some(path) = snapshot::finish().context("save disk snapshot")? {

@@ -4,7 +4,7 @@
 
 | Area | Evidence |
 | --- | --- |
-| CLI, arguments, input conversion and history | 10 tests passed on Linux, including 4 history and file handling tests |
+| CLI, arguments, input conversion and history | 12 tests passed on Linux, including session argument round trips and concurrent history updates |
 | OpenVMM integration | 6 tests passed on Linux covering boot key options, deferred save after disk teardown, overwrite refusal and retry, branch restoration across processes, configuration, ISO devices, NIC selection and VHDX writes and reopening |
 | Upstream disk_layered and disklayer_ram | 6 and 18 tests passed on Linux respectively. The delta and export tests cover bounded sparse batches, 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
 | Windows x64 | Rust type checks passed for the frontend, openvmm_entry, openvmm_resources, openvmm_hypervisors and their tests |
@@ -97,12 +97,18 @@ In an empty writable folder, run `pvmm.exe --debug missing.iso`. Expect a missin
 On Windows 11 with Rust MSVC, run `cargo run --locked --example launcher` to preview sample data without building OpenVMM. The preview starts no guest and writes no history. Try selecting branches, dragging the graph and zooming with the wheel.
 
 1. Double-click the packaged EXE. Open two images and assign different colors using the circles. Turn networking on, switch images and verify it resets to off. Relaunch and check that colors, CPU and memory persist while networking stays off. At 100% and 150% scaling, check for clipped text, Tab navigation, ISO drop, CPU and memory adjustment, default networking and cancellation. The Actions window smoke test only opens and closes the launcher.
-2. Record the Alpine ISO SHA-256 and start from **Base image**. In the guest check `cat /proc/partitions` and `mount`. Write and sync a marker on the extra test disk only. Reboot the guest and verify the session continues without a prompt. Run `poweroff` and verify that the console closes and a single disk choice appears.
-3. Click **Save snapshot**. Cancel the file picker and verify the choice remains. Retry with an existing name and verify no overwrite. Save as `A.pvmm`. Reopen PVMM, select A and check that the guest cold boots and can read the marker. No running applications or RAM filesystem contents should resume.
+2. Record the Alpine ISO SHA-256 and start without a snapshot. In the guest check `cat /proc/partitions` and `mount`. Write and sync a marker on the extra test disk only. Reboot the guest and verify the session continues without a prompt. Run `poweroff` and verify that the console closes and a single disk choice appears.
+3. Click **Save snapshot**. Cancel the file picker and verify the choice remains. Retry with an existing name and verify no overwrite. Save as `A.pvmm`. Check that A appears without reopening PVMM, select A and click **Start** and check that the guest cold boots and can read the marker. No running applications or RAM filesystem contents should resume.
 4. Change the marker and close the guest window. Check for the abrupt-stop warning. Choose **Discard**. Verify that A's hash is unchanged and restoring A reads the original marker.
 5. Start from A again. Change the marker, flush writes and shut down. Save as B. Verify the graph shows B under A and both restore independently. Verify a fresh base shows neither value. Check rejection of a mismatched ISO and a corrupt copy of A.
 6. Repeat with a standalone VHDX. Test **Save snapshot** after Alt+F4 and **Discard** after guest shutdown. For the abrupt stop, record filesystem consistency separately. Test save failure with a destination that cannot accept the entire file, then retry to a writable destination. Verify that only successful saves appear in history.
 7. Compare the base SHA-256 after each test. Kill the PVMM process during a guest write and during a save. Check for incomplete temporary files. Verify CLI sessions never prompt and that a window close skips CLI `--save`.
+
+### Launcher and concurrent sessions
+
+1. In a fresh portable folder check the centered empty state. Use **+** to add an ISO. Hover the filename and click it to open the picker. Cancel and verify its text size stays fixed. Rename the VM and verify that only its display name changes.
+2. Start the ISO and a different VHDX together. Check the active indicators and independent guest titles. Verify that another start of the same entry is unavailable. Close the launcher, verify it minimizes and restore it.
+3. Shut down both guests and save to different paths while editing a VM name. Check progress for base verification, writing and finalization on a large disk. Verify that each new node appears under the correct VM, then restart the launcher and restore both. Measure elapsed time on the same storage and disk workload before comparing versions.
 
 ## Windows DVD boot key
 

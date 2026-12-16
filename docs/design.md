@@ -4,11 +4,11 @@
 
 PVMM pins [OpenVMM 04288cf](https://github.com/microsoft/openvmm/tree/04288cfe6546dc8ebe22f7042e590a48ca8b0531), the main branch revision reviewed during development. Upstream paths below refer to that revision.
 
-- `openvmm/openvmm/src/main.rs` links the resource and hypervisor registrations and calls `openvmm_entry::openvmm_main`. PVMM keeps the upstream entry point, build script and linker settings. It runs in process without launching an external CLI or child process.
+- `openvmm/openvmm/src/main.rs` links the resource and hypervisor registrations and calls `openvmm_entry::openvmm_main`. PVMM keeps the upstream entry point, build script and linker settings. The launcher starts a separate copy of the same executable for each VM. Each session runs the embedded OpenVMM engine in its own process.
 - `scripts/prepare.ps1` fetches OpenVMM into a generated `target/ov-*` tree, applies `engine/openvmm.patch`, adds the root Rust crate as a path dependency and inserts `engine/player.rs` into `openvmm_entry`. Edit the source files in this repository. When updating the pin, review the revision, patch, upstream Cargo.lock, firmware version and checksums together.
 - PVMM uses the configuration builder, parts of `Options` and `VmController` in `openvmm_entry/src/{cli_args,lib,storage_builder,vm_controller}.rs`. These internal APIs let PVMM reuse the upstream device tree. The player builds a fixed configuration and passes image and firmware paths as `PathBuf` values. Commas and semicolons in paths remain literal. Users cannot pass arbitrary upstream flags or access the REPL.
 - The build disables upstream default features and enables `virt_whp,net_consomme`. The only hypervisor backend is WHP. Availability follows `openvmm_hypervisors/src/whp.rs`. Verify Windows features, CPU capabilities, firmware, OS build and VHDMP permissions on physical Windows 11 x64 Home and Pro hosts. Edition alone cannot establish support. PVMM uses neither Hyper-V Manager nor VMMS management APIs.
-- Enabling networking with the launcher or `--network` adds user-mode NAT through `netvsp` and `net_consomme`. PVMM configures no port forwarding, shared folders, clipboard, USB or host disks. Upstream VMBus integration devices for time synchronization, KVP and shutdown remain. NAT does not restrict access to the host or LAN. Isolation against hostile guests remains untested in this single-process prototype.
+- Enabling networking with the launcher or `--network` adds user-mode NAT through `netvsp` and `net_consomme`. PVMM configures no port forwarding, shared folders, clipboard, USB or host disks. Upstream VMBus integration devices for time synchronization, KVP and shutdown remain. NAT does not restrict access to the host or LAN. Isolation against hostile guests remains untested.
 
 ## Sessions and storage
 
@@ -31,7 +31,7 @@ The `PVMMDS01` format stores the following fields in order. All integers are lit
 
 By default the launcher offers **Discard** and **Save snapshot** after a successful guest power event (`PowerOff` or `Hibernate` mapped to exit code zero) or a user-requested stop confirmed by `WorkerStopped`. The latter can leave guest writes unflushed. Crashes, errors and unexpected worker exits bypass the prompt. CLI saves require an explicit path and a successful guest power event.
 
-The session retains a reference to the RAM layer after the disk device is dropped. The save thread takes a read lock on the layer and writes a temporary file in the destination directory. It syncs the file and publishes it using `persist_noclobber`. The prompt remains available for retry if the picker is cancelled or writing fails. Killing the process during a save may leave an incomplete temporary file. Process termination releases the RAM layer.
+The session retains a reference to the RAM layer after the disk device is dropped. The save thread takes a read lock on the layer and writes a temporary file in the destination directory. It computes SHA-256 as the buffered writes reach the file. The exit dialog reports base verification and write progress separately. It syncs the file and publishes it using `persist_noclobber`. The prompt remains available for retry if the picker is cancelled or writing fails. Killing the process during a save may leave an incomplete temporary file. Process termination releases the RAM layer.
 
 Upstream `Guide/src/user_guide/openvmm/snapshots.md` explains that full VM restoration modifies `memory.bin`. Future full resume support will require copy-on-write memory, a matching disk captured at the same stop point and verification of device configuration. The current format covers disks only.
 
@@ -57,7 +57,7 @@ The path follows `VmbusRoot.c`, `VmbusP.h` and `VmbusChannel.c` in `MsvmPkg/Vmbu
 
 Win32 and GDI draw the image list, settings and snapshot graph. Parent links describe the graph only. Each snapshot restores independently with its original base. Removing a parent from history reconnects its children to the previous level. A new snapshot enters history only after a successful save.
 
-The launcher locks the portable history beside the executable while open and reacquires the lock when recording a completed save. If another launcher holds the lock, PVMM displays the saved path. Select the same base and click **Open snapshot** to add the snapshot again.
+A single launcher holds `launcher.ui.lock` per portable folder. Each VM runs independently. Closing the launcher while guests are active minimizes it. The launcher tracks child processes and refreshes history while they run. The launcher and guests hold `launcher.lock` only during history transactions. Launcher changes merge snapshots appended since the previous read. If a history update fails after a successful save, reopen the file through **Snapshots → … → Open snapshot**.
 
 The default node belongs to each image. Deletion adjusts later indices and resets a removed default to the base. Display names and descriptions belong to the graph. Saving or moving a snapshot separately does not embed this metadata. Relative paths resolve against the executable folder regardless of the working directory. The discard preference applies to all images in this installation. A one-session override changes only process memory.
 
