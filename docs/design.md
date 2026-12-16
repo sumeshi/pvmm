@@ -37,3 +37,11 @@
 `Guide/src/reference/devices/firmware/mu_msvm_uefi.md` と Flowey の `cfg_versions.rs` に従い [mu_msvm v26.0.62](https://github.com/microsoft/mu_msvm/releases/tag/v26.0.62) の x64 CLANGPDB 版 FV/MSVM.fd を使用する。上流ローダーと専用 UEFI デバイスに依存するため、他の UEFI との互換性は仮定しない。protoc 27.1 はビルド時のみ。取得物の SHA-256 は build.ps1 に固定した。
 
 OpenVMM は MIT、mu_msvm のルートは BSD-2-Clause-Patent。著作権表示・条件・免責条項を licenses/ に収録する。公開前には Rust 依存、ファームウェアに含まれる Patina 等の第三者ライセンスと追加表示条件を別途確認する。Windows PE、ADK、ゲストイメージの再配布は行わない。上流の EXE リソース情報は残る。Windows での DLL 依存の確定とクリーン環境での実行確認も配布前の課題。
+
+### UEFI のキーボード入力
+
+同梱の [mu_msvm v26.0.62](https://github.com/microsoft/mu_msvm/tree/v26.0.62/MsvmPkg) の DeviceBootManagerLib.c では、DeviceBootManagerBeforeConsole が VMBus 子デバイスの列挙に失敗すると、キーボードのパスを渡す前に戻る。DeviceBootManagerAfterConsole でも VMBus を接続するため、後から合成キーボードの通信が始まることはある。MU_BASECORE の ConPlatformDxe は ConIn に一致するデバイスをコンソール入力として登録する。通信確立だけではこの登録を確認できない。
+
+OpenVMM の firmware_uefi に clausvm-console feature を追加し、ClausVM の openvmm_resources から有効化する。空のゲスト NVRAM を初期化するときに、明示された ConIn がなければ合成キーボードのデバイスパスを1件設定する。ホスト UEFI や MSVM.fd、ISO は変更しない。起動キーの自動送信は引き続き明示指定時のみ。
+
+パスの定義は MsvmPkg/VmbusDxe の VmbusRoot.c、VmbusP.h、VmbusChannel.c に合わせる。24 バイトの ACPI 拡張 HID ノード、52 バイトのベンダーノード、4 バイトの終端で構成する。GUID は OpenVMM の uefi_specs と hyperv_keyboard_protocol から取得する。ファームウェア更新時にはルートの HID・CID 文字列と長さを再照合すること。特に mu_msvm の変更 e00e132 以降はこの定義が異なる。

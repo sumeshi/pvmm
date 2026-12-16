@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 7d55c91..c9dd44c 100644
+index 7d55c91..3baab01 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -839,6 +839,14 @@ version = "0.7.5"
@@ -27,7 +27,15 @@ index 7d55c91..c9dd44c 100644
   "test_with_tracing",
   "thiserror 2.0.16",
   "tracing",
-@@ -6273,6 +6283,7 @@ dependencies = [
+@@ -2277,6 +2287,7 @@ dependencies = [
+  "guestmem",
+  "guid",
+  "hcl_compat_uefi_nvram_storage",
++ "hyperv_keyboard_protocol",
+  "hyperv_uefi_custom_vars_json",
+  "inspect",
+  "jiff",
+@@ -6273,6 +6284,7 @@ dependencies = [
   "chipset_resources",
   "clap",
   "clap_dyn_complete",
@@ -35,7 +43,7 @@ index 7d55c91..c9dd44c 100644
   "console_relay",
   "crossterm",
   "crypto",
-@@ -6281,10 +6292,14 @@ dependencies = [
+@@ -6281,10 +6293,14 @@ dependencies = [
   "debug_worker_defs",
   "diag_client",
   "dirs",
@@ -50,7 +58,7 @@ index 7d55c91..c9dd44c 100644
   "firmware_uefi_resources",
   "floppy_resources",
   "framebuffer",
-@@ -6294,6 +6309,7 @@ dependencies = [
+@@ -6294,6 +6310,7 @@ dependencies = [
   "gdma_resources",
   "get_resources",
   "getrandom 0.4.2",
@@ -58,7 +66,7 @@ index 7d55c91..c9dd44c 100644
   "guid",
   "hyperv_ic_resources",
   "ide_resources",
-@@ -6321,6 +6337,7 @@ dependencies = [
+@@ -6321,6 +6338,7 @@ dependencies = [
   "pcie_remote_resources",
   "prost",
   "rustyline",
@@ -66,7 +74,7 @@ index 7d55c91..c9dd44c 100644
   "scsidisk_resources",
   "serial_16550_resources",
   "serial_core",
-@@ -6344,6 +6361,7 @@ dependencies = [
+@@ -6344,6 +6362,7 @@ dependencies = [
   "unix_socket",
   "usb_config_resources",
   "vfio_assigned_device_resources",
@@ -74,7 +82,7 @@ index 7d55c91..c9dd44c 100644
   "video_core",
   "virt_whp",
   "virtio_resources",
-@@ -6365,6 +6383,7 @@ dependencies = [
+@@ -6365,6 +6384,7 @@ dependencies = [
   "whp",
   "win_etw_tracing",
   "windows-sys 0.61.0",
@@ -339,6 +347,19 @@ index 2e862c9..371e817 100644
              windows => Resource::new(disk_vhdmp::OpenVhdmpDiskConfig(
                  disk_vhdmp::VhdmpDisk::options()
                      .read_only(read_only)
+diff --git a/openvmm/openvmm_resources/Cargo.toml b/openvmm/openvmm_resources/Cargo.toml
+index 5f1f294..2479f2c 100644
+--- a/openvmm/openvmm_resources/Cargo.toml
++++ b/openvmm/openvmm_resources/Cargo.toml
+@@ -51,7 +51,7 @@ disklayer_sqlite = { workspace = true, optional = true }
+ chipset.workspace = true
+ chipset_legacy.workspace = true
+ chipset_resources.workspace = true
+-firmware_uefi.workspace = true
++firmware_uefi = { workspace = true, features = ["clausvm-console"] }
+ missing_dev.workspace = true
+ guest_watchdog.workspace = true
+ tpm_device = { workspace = true, optional = true, features = ["tpm"] }
 diff --git a/support/pal/src/windows.rs b/support/pal/src/windows.rs
 index 787cabe..58e5ace 100644
 --- a/support/pal/src/windows.rs
@@ -368,6 +389,152 @@ index 787cabe..58e5ace 100644
  }
  
  /// Closes stdout, replacing it with the null device.
+diff --git a/vm/devices/firmware/firmware_uefi/Cargo.toml b/vm/devices/firmware/firmware_uefi/Cargo.toml
+index 38fe68b..8e9e8ff 100644
+--- a/vm/devices/firmware/firmware_uefi/Cargo.toml
++++ b/vm/devices/firmware/firmware_uefi/Cargo.toml
+@@ -7,10 +7,12 @@ edition.workspace = true
+ rust-version.workspace = true
+ 
+ [features]
++clausvm-console = ["dep:hyperv_keyboard_protocol"]
+ # exposes private modules so that they can be fuzzed
+ fuzzing = []
+ 
+ [dependencies]
++hyperv_keyboard_protocol = { workspace = true, optional = true }
+ firmware_uefi_custom_vars.workspace = true
+ firmware_uefi_resources.workspace = true
+ hcl_compat_uefi_nvram_storage = { workspace = true, features = ["inspect", "save_restore"] }
+diff --git a/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs b/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
+index d9afdf5..484e60c 100644
+--- a/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
++++ b/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
+@@ -59,6 +59,25 @@
+     }
+ }
+ 
++// mu_msvm v26.0.62 MsvmPkg/VmbusDxe/{VmbusRoot,VmbusChannel}.c.
++// DeviceBootManagerBeforeConsole can run before any VMBus child exists.
++// Give BDS a path to connect even when it fails to discover the keyboard.
++#[cfg(feature = "clausvm-console")]
++fn keyboard_device_path() -> Vec<u8> {
++    let mut path = Vec::with_capacity(80);
++    // ACPI extended HID, numeric HID/UID/CID zero, HIDSTR, UIDSTR, CIDSTR.
++    path.extend_from_slice(&[2, 2, 24, 0]);
++    path.extend_from_slice(&[0; 12]);
++    path.extend_from_slice(b"VMBus\0\0\0");
++    // Hardware vendor node with the channel's type and instance GUIDs.
++    path.extend_from_slice(&[1, 4, 52, 0]);
++    path.extend_from_slice(uefi_specs::hyperv::VM_HW_VENDOR_VMBUS_GUID.as_bytes());
++    path.extend_from_slice(hyperv_keyboard_protocol::INTERFACE_GUID.as_bytes());
++    path.extend_from_slice(hyperv_keyboard_protocol::INSTANCE_GUID.as_bytes());
++    path.extend_from_slice(&[0x7f, 0xff, 4, 0]); // End entire device path
++    path
++}
++
+ const WIN_CERT_REVISION_2_0: u16 = 0x0200;
+ const MAX_NVRAM_COMMAND_BUFFER_SIZE: u32 = 4 * 1024 * 1024;
+ 
+@@ -291,6 +310,26 @@ async fn inject_initial_vars(
+             })?
+         }
+ 
++        #[cfg(feature = "clausvm-console")]
++        let final_vars = {
++            let mut vars = final_vars;
++            if !vars
++                .non_signature_vars
++                .iter()
++                .any(|(name, var)| name == "ConIn" && var.guid == vars::EFI_GLOBAL_VARIABLE)
++            {
++                vars.non_signature_vars.push((
++                    "ConIn".into(),
++                    firmware_uefi_custom_vars::UefiVar {
++                        guid: vars::EFI_GLOBAL_VARIABLE,
++                        attr: EfiVariableAttributes::DEFAULT_ATTRIBUTES.into(),
++                        value: keyboard_device_path(),
++                    },
++                ));
++                tracing::info!("seeding guest UEFI ConIn with VMBus keyboard");
++            }
++            vars
++        };
+         self.inject_final_vars(final_vars).await?;
+ 
+         Ok(())
+@@ -1368,6 +1407,49 @@ async fn malformed_json_fails_on_first_boot() {
+         ));
+     }
+ 
++    #[cfg(feature = "clausvm-console")]
++    #[async_test]
++    async fn clausvm_console_first_boot() {
++        let mut nvram = nvram_services(InMemoryNvram::new());
++        nvram.inject_initial_vars(None, None).await.unwrap();
++        let (attr, path) = nvram
++            .services
++            .get_variable(vars::EFI_GLOBAL_VARIABLE, "ConIn")
++            .await
++            .unwrap();
++        assert_eq!(attr, 7);
++        assert_eq!(path.len(), 80);
++        assert_eq!(&path[..4], &[2, 2, 24, 0]);
++        assert_eq!(&path[4..16], &[0; 12]);
++        assert_eq!(&path[16..24], b"VMBus\0\0\0");
++        assert_eq!(&path[24..28], &[1, 4, 52, 0]);
++        for (offset, expected) in [
++            (28, "9b17e5a2-0891-42dd-b653-80b5c22809ba"),
++            (44, "f912ad6d-2b17-48ea-bd65-f927a61c7684"),
++            (60, "d34b2567-b9b6-42b9-8778-0a4ec0b955bf"),
++        ] {
++            let guid = Guid::from_slice(path[offset..offset + 16].try_into().unwrap());
++            assert_eq!(guid, expected.parse::<Guid>().unwrap());
++        }
++        assert_eq!(&path[76..], &[0x7f, 0xff, 4, 0]);
++    }
++
++    #[cfg(feature = "clausvm-console")]
++    #[async_test]
++    async fn clausvm_console_preserves_explicit_path() {
++        let mut nvram = nvram_services(InMemoryNvram::new());
++        let mut vars = vars_with_name("ConIn");
++        vars.non_signature_vars[0].1.guid = vars::EFI_GLOBAL_VARIABLE;
++        let base = BaseTemplateVars::from(vars);
++        nvram.inject_initial_vars(Some(&base), None).await.unwrap();
++        let (_, path) = nvram
++            .services
++            .get_variable(vars::EFI_GLOBAL_VARIABLE, "ConIn")
++            .await
++            .unwrap();
++        assert_eq!(path, [1, 2, 3]);
++    }
++
+     #[async_test]
+     async fn deferred_base_template_parses_on_first_boot() {
+         let mut nvram = nvram_services(InMemoryNvram::new());
+@@ -1537,6 +1619,21 @@ async fn handle_command_inner(
+                     None
+                 };
+ 
++                // BDS removes paths it cannot connect. Log only whether the
++                // keyboard node remains, never the contents of guest variables.
++                #[cfg(feature = "clausvm-console")]
++                if command.vendor_guid == vars::EFI_GLOBAL_VARIABLE
++                    && name.as_deref() == Some(b"C\0o\0n\0I\0n\0\0\0")
++                {
++                    // The final node may change to End Instance for multi-path ConIn.
++                    let path = keyboard_device_path();
++                    let node = &path[..path.len() - 4];
++                    let keyboard = data.as_ref().is_some_and(|bytes| {
++                        bytes.windows(node.len()).any(|candidate| candidate == node)
++                    });
++                    tracelimit::info_ratelimited!(keyboard, "guest UEFI ConIn write request");
++                }
++
+                 let NvramResult((), status, err) = self
+                     .services
+                     .uefi_set_variable(
 diff --git a/vm/devices/storage/disk_backend_resources/src/layer.rs b/vm/devices/storage/disk_backend_resources/src/layer.rs
 index eab80c6..5389cf4 100644
 --- a/vm/devices/storage/disk_backend_resources/src/layer.rs

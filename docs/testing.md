@@ -107,3 +107,19 @@ Windows 10 Home 22H2 (19045.7943) で、旧版 93cab2e が `requested=0x27 suppo
 1. 同じ ISO で `--debug` のみで起動する。キー待ちの間にスペースを押す。`console ready` の focused、`synthetic keyboard input active`、`console received first key press`、`first key press written to VMBus` と UEFI の結果の順序を確認する。
 2. ウィンドウを閉じ、`--debug --boot-key-ms 1500` で起動し、手動入力をせず待つ。自動入力の場合はホスト側のキー受信ログの代わりに `sending one ISO boot key` が出る。キーボード有効化前なら遅延を増やす。起動失敗後なら遅延を減らす。
 3. VMBus 送信完了はファームウェアによる受理を保証しない。Windows セットアップの表示と、その後の手入力を別々に確認する。Linux の uidevices テスト4件では仮想チャネルでスペースの make / break を含む送受信を確認した。Windows 実機での効果は未検証。
+
+### Windows ISO での ConIn 検証
+
+696dcb8 の Windows 11 Client x64 26300.9457 ISO の報告では、500 ms と 2000 ms の両方でキー送信完了後にタイムアウトした。2000 ms の試行でキーボード有効化は 0.827 秒、VMBus 書き込みは 2.359 秒、起動失敗は 4.459 秒。UEFI の診断行はまとめて出力される。ログの出力時刻だけでゲスト内のイベント順序を判断しない。
+
+同じビルドの EXE と MSVM.fd を組み合わせ、同じ ISO で次のコマンドを試す。
+
+```powershell
+.\clausvm.exe --debug --boot-key-ms 2000 ..\Windows11_Client_x64_en-us_26300_9457.iso
+```
+
+- 初期設定の `seeding guest UEFI ConIn with VMBus keyboard` を確認する。従来の `Handles with gEfiVmbusProtocolGuid not found` は初期列挙のため引き続き出る可能性がある。
+- `guest UEFI ConIn write request` が出たら keyboard の真偽を確認する。false はその書き込み要求に既知のキーボードパスが含まれないことを示す。要求が成功したか、入力が読めたかは別途確認が必要。
+- Windows セットアップまで進んだら Tab でフォーカスが移動するか確認し、インストールせず終了する。次に自動送信を外して手入力でも試し、Alpine ISO のログインにも影響がないか確認する。
+
+Linux で `cargo test --locked -p firmware_uefi --features crypto/native,clausvm-console --lib` の48件が成功。実機での入力と起動は未検証。
