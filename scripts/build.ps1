@@ -25,6 +25,7 @@ Push-Location $root
 $oldProtoc = $env:PROTOC
 $oldStack = $env:RUST_MIN_STACK
 $oldTarget = $env:CARGO_TARGET_DIR
+$oldGenerator = $env:CMAKE_GENERATOR
 try {
     $env:RUST_MIN_STACK = '8388608'
     cargo test --locked --target $target
@@ -51,6 +52,9 @@ try {
         }
     }
     if ($Release) { $flags += '--release' }
+    # The TPM build uses cmake-rs, whose VS version detection lags MSVC updates.
+    # Use the x64 Developer Shell tools without probing for a VS generator.
+    $env:CMAKE_GENERATOR = 'NMake Makefiles'
     cargo build @flags
 
     Get-VerifiedFile 'https://github.com/microsoft/mu_msvm/releases/download/v26.0.62/firmware-RELEASE-X64-CLANGPDB.tar.gz' "$work/uefi.tar.gz" '949459bcebf95d2c65c92feb172e082446726205e73645c680de08f956a86326'
@@ -77,5 +81,6 @@ try {
     $env:PROTOC = $oldProtoc
     $env:RUST_MIN_STACK = $oldStack
     $env:CARGO_TARGET_DIR = $oldTarget
+    $env:CMAKE_GENERATOR = $oldGenerator
     Pop-Location
 }
