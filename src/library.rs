@@ -60,7 +60,7 @@ impl Machine {
             }
         }
     }
-    pub fn launch(&self, node: usize, save: Option<PathBuf>, network: bool) -> Launch {
+    pub fn launch(&self, node: usize, network: bool) -> Launch {
         Launch {
             image: self.path.clone(),
             cpus: self.cpu,
@@ -69,7 +69,8 @@ impl Machine {
             boot_key_ms: None,
             debug: false,
             restore: (node != 0).then(|| self.disk(node).to_owned()),
-            save,
+            save: None,
+            ask_on_exit: true,
         }
     }
     // First child continues a row. Extra children start below the entire
@@ -142,7 +143,7 @@ impl Library {
                     || !(1..=64).contains(&m.cpu)
                     || !(512..=65536).contains(&m.ram)
                     || !m.ram.is_power_of_two()
-                    || m.launch(0, None, false).boot().is_err()
+                    || m.launch(0, false).boot().is_err()
                     || m.snapshots.iter().enumerate().any(|(i, s)| s.parent > i)
             })
         {
@@ -196,10 +197,10 @@ mod tests {
             let m = &mut db.images[0];
             m.cpu = 4;
             m.attach("A.pvmm".into(), 0);
-            Ok(m.launch(1, Some("B.pvmm".into()), true))
+            Ok(m.launch(1, true))
         })
         .unwrap();
-        assert!(vm.network);
+        assert!(vm.network && vm.ask_on_exit && vm.save.is_none());
         assert_eq!(vm.restore.as_deref(), Some(Path::new("A.pvmm")));
         edit(&file, |db| {
             assert_eq!(db.images[0].snapshots.len(), 1);
@@ -211,7 +212,7 @@ mod tests {
         let mut db = Library::read(&file).unwrap();
         let m = &mut db.images[0];
         assert_eq!(m.layout(), [(0, 1), (1, 1), (2, 0), (2, 2)]);
-        let next = m.launch(2, None, false);
+        let next = m.launch(2, false);
         assert_eq!(next.cpus, 4);
         assert!(!next.network && next.save.is_none());
         assert_eq!(next.restore.as_deref(), Some(Path::new("B.pvmm")));

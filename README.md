@@ -1,6 +1,6 @@
 # PVMM — Portable VMM
 
-PVMM is a disposable VM player for Windows 11 x64, written in Rust and built on OpenVMM. Open an ISO or VHDX, run a guest and close the window to discard changes. Each session starts with a new writable layer in RAM. Networking is off by default.
+PVMM is a disposable VM player for Windows 11 x64, written in Rust and built on OpenVMM. Open an ISO or VHDX, run a guest and decide whether to keep its disk changes when the session ends. Each session starts with a new writable layer in RAM. Networking is off by default.
 
 **Use trusted test images only.** PVMM is under development. Isolation against malicious guests has not been evaluated.
 
@@ -10,6 +10,7 @@ PVMM is a disposable VM player for Windows 11 x64, written in Rust and built on 
 2. Open a successful [Windows x64 build](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml) for your commit. Under **Artifacts**, download **pvmm-windows-x64** and extract the entire ZIP. Keep `MSVM.fd` next to `pvmm.exe`. Supply your own guest OS.
 3. Double-click `pvmm.exe`. Drop an ISO or VHDX onto the window or click **Open image**. Adjust CPU and memory, then click **Start**. Use Tab or Shift+Tab to move, Space or Enter to select and Esc to exit the launcher.
 4. Shut down from inside the guest for a clean exit. Closing the guest window or pressing Alt+F4 stops the VM immediately. A guest reboot keeps changes in the current session.
+5. When the VM stops, choose **Discard** to drop the changes or **Save snapshot** to keep a disk snapshot. You do not need to choose a destination before boot.
 
 Guests need x64 UEFI and Hyper-V synthetic device support. Defaults are 2 vCPUs, 4096 MiB of RAM and no network adapter. An ISO boots from a read-only DVD with a blank 32 GiB disk attached. A VHDX boots with a writable layer over the read-only base. Disk writes consume additional host memory.
 
@@ -19,13 +20,18 @@ Switch images in the sidebar. Click the circle next to the image name to choose 
 
 ## Disk snapshots
 
-- **Save** — Before starting the VM, click **+ Create** and choose a new `.pvmm` file. Shut down from inside the guest to save the disk changes. Closing the window, pressing Alt+F4 or killing the process discards the session. PVMM never overwrites an existing snapshot.
-- **Restore** — Select the same ISO or VHDX, choose a snapshot in the graph and click **Restore and start**. To branch, choose a new save destination before starting. The original snapshot stays intact. Use **Open** to import a snapshot or select **Base image** to start fresh.
+- **Save** — Shut down inside the guest so it can flush writes. Click **Save snapshot** and choose a new `.pvmm` file. Cancelling the file picker or encountering a write error returns you to the choice. Keep PVMM open until the save completes. Existing snapshots are never overwritten.
+- **Discard** — Click **Discard** to end the session without writing a snapshot. Any snapshot used to start the session stays intact.
+- **Restore** — Select the same ISO or VHDX, choose a snapshot in the graph and click **Restore and start**. Saving at the end of that session creates a branch. Use **Open snapshot** to import a file or select **Base image** to start fresh.
 - **Scope** — The guest always cold boots. Snapshots exclude memory, CPU, device and UEFI state. For ISO sessions, only the extra 32 GiB disk is saved. The ISO is attached again on restore. Files in a live OS RAM filesystem disappear.
 
-Saving or restoring requires hashing the entire base image before boot, which can take time. Restoring requires enough host RAM for the full disk delta. Snapshot files are unencrypted. Only load trusted files. Files created before the PVMM rename are incompatible.
+Closing the guest window or pressing Alt+F4 also offers the choice after the worker stops. Treat that disk like one after a power loss. It may be inconsistent or missing recent writes. Killing the PVMM process skips the prompt and loses unsaved changes.
+
+PVMM hashes the entire base image when restoring or on the first save, which can take time. Restoring requires enough host RAM for the full disk delta. Snapshot files are unencrypted. Only load trusted files. Files created before the PVMM rename are incompatible.
 
 ## PowerShell
+
+CLI sessions never show the exit prompt. Use `--save` to save on guest shutdown. Closing the guest window discards changes even with `--save`.
 
 ```powershell
 .\pvmm.exe --help

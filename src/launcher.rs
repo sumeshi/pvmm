@@ -23,7 +23,7 @@ use windows_sys::{
 mod draw;
 use draw::{Area, Surface};
 
-static PENDING: OnceLock<Launch> = OnceLock::new();
+static SESSION: OnceLock<Launch> = OnceLock::new();
 fn history() -> io::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| io::Error::other("LOCALAPPDATA is unavailable"))?;
@@ -46,8 +46,32 @@ fn notice(text: &str, style: u32) {
 pub fn error(text: &str) {
     notice(text, MB_ICONERROR);
 }
-pub fn saved(path: &Path) {
-    if let Some(vm) = PENDING.get() {
+pub fn has_session() -> bool {
+    SESSION.get().is_some()
+}
+
+type SaveDisk = fn(&Path) -> Result<(), String>;
+
+enum Page<'a> {
+    Launcher(&'a mut Library),
+    Exit {
+        guest_shutdown: bool,
+        write: SaveDisk,
+    },
+}
+
+/// The VM has already stopped. Only an explicit discard or a completed save
+/// should dismiss this prompt. Cancelling the file picker leaves the disk intact.
+pub fn finish(guest_shutdown: bool, write: SaveDisk) -> io::Result<()> {
+    window(Page::Exit {
+        guest_shutdown,
+        write,
+    })?;
+    Ok(())
+}
+
+fn saved(path: &Path) {
+    if let Some(vm) = SESSION.get() {
         let result = history().and_then(|file| {
             library::edit(&file, |db| {
                 db.record(vm, path.to_owned());
@@ -82,7 +106,7 @@ enum Action {
     Start,
     Restore,
     Save,
-    CancelSave,
+    Discard,
     SelectNode(usize),
     ZoomIn,
     ZoomOut,
@@ -151,7 +175,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
 #[derive(Default)]
 struct Ui {
     node: usize,
-    save: Option<PathBuf>,
+    saving: bool,
     network: bool,
     boot_key: bool,
     palette: bool,
@@ -196,7 +220,6 @@ impl Ui {
             self.node = m.attach(path, 0);
             self.pan = (0, 0);
             self.zoom = 0;
-            self.save = None;
         } else if ext.eq_ignore_ascii_case("iso") || ext.eq_ignore_ascii_case("vhdx") {
             db.select(path);
             self.reset(db.current);
@@ -268,7 +291,6 @@ impl Ui {
             Detach => {
                 m.forget(self.node);
                 self.node = 0;
-                self.save = None;
                 self.pan = (0, 0);
             }
             Palette => self.palette = true,
@@ -289,12 +311,6 @@ impl Ui {
                 self.network = false;
                 self.boot_key = false;
             }
-            Save => {
-                if let Some(path) = choose(hwnd, Save) {
-                    self.save = Some(path);
-                }
-            }
-            CancelSave => self.save = None,
             SelectNode(i) if i <= m.snapshots.len() => {
                 self.node = i;
             }
@@ -306,7 +322,7 @@ impl Ui {
                 self.zoom = 0;
             }
             Start => {
-                let mut vm = m.launch(self.node, self.save.clone(), self.network);
+                let mut vm = m.launch(self.node, self.network);
                 if self.boot_key {
                     vm.boot_key_ms = Some(2000);
                 }
@@ -315,8 +331,6 @@ impl Ui {
                     .find(|p| !p.is_file())
                 {
                     error(&format!("File not found.\n{}", path.display()));
-                } else if vm.save.as_ref().is_some_and(|p| p.exists()) {
-                    error("Choose a file name that is not already in use.");
                 } else {
                     return Some(vm);
                 }
@@ -353,6 +367,15 @@ fn menu(hwnd: HWND, items: &[(Action, &str)]) -> Option<Action> {
     }
 }
 
+unsafe extern "system" fn exit_procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Alt+F4 must not silently discard a stopped session or interrupt a save.
+    if msg == WM_CLOSE {
+        return 0;
+    }
+    // SAFETY: these are the unmodified arguments from user32.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: user32 provides the matching structure for WM_GETMINMAXINFO.
     unsafe {
@@ -370,9 +393,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
+fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<Option<Launch>> {
     let mut ui = Ui::default();
-    ui.reset(db.current);
+    let exit = matches!(page, Page::Exit { .. });
+    if let Page::Launcher(db) = &page {
+        ui.reset(db.current);
+    }
+    let mut job: Option<std::thread::JoinHandle<Result<PathBuf, String>>> = None;
     let mut down = None;
     let mut drag = None;
     let mut msg = MSG::default();
@@ -386,9 +413,13 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
             }
             let mut rect = RECT::default();
             GetClientRect(hwnd, &mut rect);
-            let scale = (rect.right as f32 / 950.)
-                .min(rect.bottom as f32 / 642.)
-                .clamp(0.1, 1.);
+            let scale = if exit {
+                1.0
+            } else {
+                (rect.right as f32 / 950.)
+                    .min(rect.bottom as f32 / 642.)
+                    .clamp(0.1, 1.)
+            };
             let pos = |l: LPARAM| {
                 (
                     (l as i16 as f32 / scale) as i32,
@@ -400,12 +431,37 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
                 WM_PAINT if msg.hwnd == hwnd => {
                     let mut paint = PAINTSTRUCT::default();
                     let dc = BeginPaint(hwnd, &mut paint);
-                    let result = Surface::render(dc, rect.right, rect.bottom, scale, db, &mut ui);
+                    let result =
+                        Surface::render(dc, rect.right, rect.bottom, scale, &page, &mut ui);
                     EndPaint(hwnd, &paint);
                     result?;
                     continue;
                 }
+                WM_TIMER if msg.wParam == 1 => {
+                    if !job.as_ref().is_some_and(|task| task.is_finished()) {
+                        continue;
+                    }
+                    KillTimer(hwnd, 1);
+                    ui.saving = false;
+                    match job.take().unwrap().join() {
+                        Ok(Ok(path)) => {
+                            saved(&path);
+                            return Ok(None);
+                        }
+                        Ok(Err(e)) => error(&format!(
+                            "Could not save the snapshot.\n{e}\nChoose another destination or retry."
+                        )),
+                        Err(_) => error("The save operation failed. Please retry."),
+                    }
+                }
+                _ if ui.saving => {
+                    DispatchMessageW(&msg);
+                    continue;
+                }
                 WM_DROPFILES => {
+                    let Page::Launcher(db) = &mut page else {
+                        continue;
+                    };
                     let drop = msg.wParam as HDROP;
                     let mut buf = vec![0; 32768];
                     let mut files = Vec::new();
@@ -426,7 +482,7 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
                         ui.palette = false;
                         ui.focus = Some(Palette);
                     }
-                    VK_ESCAPE => return Ok(None),
+                    VK_ESCAPE if !exit => return Ok(None),
                     VK_TAB if !ui.buttons.is_empty() => {
                         let backwards = GetKeyState(VK_SHIFT as i32) < 0;
                         let mut choices = Vec::new();
@@ -447,9 +503,9 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
                             .focus
                             .filter(|a| ui.buttons.iter().any(|v| v.0 == *a))
                             .or({
-                                if ui.palette {
+                                if ui.palette || exit {
                                     None
-                                } else if db.images.is_empty() {
+                                } else if matches!(&page, Page::Launcher(db) if db.images.is_empty()) {
                                     Some(Image)
                                 } else {
                                     Some(Start)
@@ -459,6 +515,7 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
                     _ => continue,
                 },
                 WM_MOUSEWHEEL => {
+                    let Page::Launcher(db) = &page else { continue };
                     let mut point = msg.pt;
                     ScreenToClient(hwnd, &mut point);
                     let up = (msg.wParam >> 16) as i16 > 0;
@@ -513,8 +570,43 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
                 }
             }
             if let Some(a) = action {
-                if let Some(vm) = ui.activate(hwnd, db, a) {
-                    return Ok(Some(vm));
+                match &mut page {
+                    Page::Launcher(db) => {
+                        if let Some(vm) = ui.activate(hwnd, db, a) {
+                            return Ok(Some(vm));
+                        }
+                    }
+                    Page::Exit { write, .. } => match a {
+                        Discard => return Ok(None),
+                        Save => {
+                            ui.focus = None;
+                            if let Some(path) = choose(hwnd, Save) {
+                                let write = *write;
+                                if SetTimer(hwnd, 1, 100, None) == 0 {
+                                    error("Could not start the save timer. Please retry.");
+                                } else {
+                                    match std::thread::Builder::new()
+                                        .name("save-disk".into())
+                                        .spawn(move || {
+                                            write(&path)?;
+                                            Ok(path)
+                                        }) {
+                                        Ok(task) => {
+                                            job = Some(task);
+                                            ui.saving = true;
+                                        }
+                                        Err(e) => {
+                                            KillTimer(hwnd, 1);
+                                            error(&format!(
+                                                "Could not start the save operation.\n{e}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
                 }
                 if !matches!(
                     a,
@@ -528,14 +620,28 @@ fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
     }
 }
 
-fn window(db: &mut Library) -> io::Result<Option<Launch>> {
+fn window(page: Page<'_>) -> io::Result<Option<Launch>> {
     // SAFETY: class and procedure remain valid until process exit.
     unsafe {
+        let exit = matches!(page, Page::Exit { .. });
+        let style = if exit {
+            WS_CAPTION | WS_BORDER
+        } else {
+            WS_OVERLAPPEDWINDOW
+        };
         let class = WNDCLASSW {
             hInstance: GetModuleHandleW(null_mut()),
-            lpszClassName: w!("PVMMWindow"),
+            lpszClassName: if exit {
+                w!("PVMMExit")
+            } else {
+                w!("PVMMWindow")
+            },
             style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(procedure),
+            lpfnWndProc: if exit {
+                Some(exit_procedure)
+            } else {
+                Some(procedure)
+            },
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
         };
@@ -545,18 +651,22 @@ fn window(db: &mut Library) -> io::Result<Option<Launch>> {
         let mut area = RECT::default();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
         let mut rect = RECT {
-            right: 1152,
-            bottom: 744,
+            right: if exit { 496 } else { 1152 },
+            bottom: if exit { 202 } else { 744 },
             ..Default::default()
         };
-        AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, 0);
+        AdjustWindowRect(&mut rect, style, 0);
         let width = (rect.right - rect.left).min((area.right - area.left - 32).max(760));
         let height = (rect.bottom - rect.top).min((area.bottom - area.top - 32).max(530));
         let hwnd = CreateWindowExW(
-            WS_EX_ACCEPTFILES,
+            if exit {
+                WS_EX_APPWINDOW
+            } else {
+                WS_EX_ACCEPTFILES
+            },
             class.lpszClassName,
             wide(APP_NAME).as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            style,
             area.left + ((area.right - area.left - width) / 2).max(0),
             area.top + ((area.bottom - area.top - height) / 2).max(0),
             width,
@@ -577,7 +687,7 @@ fn window(db: &mut Library) -> io::Result<Option<Launch>> {
         }
         ShowWindow(hwnd, SW_SHOW);
         InvalidateRect(hwnd, null_mut(), 0);
-        let result = run(hwnd, db);
+        let result = run(hwnd, page);
         DestroyWindow(hwnd);
         result
     }
@@ -588,11 +698,9 @@ pub fn show() -> io::Result<Option<Launch>> {
     unsafe {
         FreeConsole();
     }
-    let vm = library::edit(&history()?, window)?;
-    if let Some(launch) = &vm
-        && launch.save.is_some()
-    {
-        let _ = PENDING.set(launch.clone());
+    let vm = library::edit(&history()?, |db| window(Page::Launcher(db)))?;
+    if let Some(launch) = &vm {
+        let _ = SESSION.set(launch.clone());
     }
     Ok(vm)
 }
@@ -615,7 +723,7 @@ pub fn preview() -> io::Result<()> {
     ] {
         m.attach(format!("{name}.pvmm").into(), parent);
     }
-    window(&mut db)?;
+    window(Page::Launcher(&mut db))?;
     Ok(())
 }
 
@@ -629,11 +737,9 @@ mod tests {
         assert!(!ui.network);
         ui.network = true;
         ui.boot_key = true;
-        ui.save = Some("session.pvmm".into());
         ui.node = 1;
         ui.reset(1);
         assert!(!ui.network && !ui.boot_key);
-        assert!(ui.save.is_none());
         assert_eq!(ui.node, 0);
     }
 }

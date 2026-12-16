@@ -25,8 +25,8 @@ struct Disk {
 // One process, one guest, one writable disk. Only the dedicated handle
 // below can bind the session, never a firmware or incidental RAM disk.
 struct Session {
-    _base: File,
-    identity: [u8; 32],
+    base: File,
+    identity: OnceLock<[u8; 32]>,
     restore: Option<PathBuf>,
     save: Option<PathBuf>,
     disk: OnceLock<Disk>,
@@ -45,7 +45,21 @@ fn digest(mut input: impl Read) -> std::io::Result<[u8; 32]> {
     }
 }
 
-/// Pin and identify the exact image used for this session.
+impl Session {
+    // The base handle denies writes and replacement throughout the session.
+    // Only hash it if the user actually restores or saves a snapshot.
+    fn identity(&self) -> anyhow::Result<[u8; 32]> {
+        if let Some(hash) = self.identity.get() {
+            return Ok(*hash);
+        }
+        let mut file = &self.base;
+        file.rewind()?;
+        let hash = digest(file)?;
+        Ok(*self.identity.get_or_init(|| hash))
+    }
+}
+
+/// Pin the exact image used for this session.
 pub fn begin(base: &Path, restore: Option<PathBuf>, save: Option<PathBuf>) -> anyhow::Result<()> {
     if let Some(path) = &save {
         ensure!(
@@ -64,12 +78,11 @@ pub fn begin(base: &Path, restore: Option<PathBuf>, save: Option<PathBuf>) -> an
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1); // FILE_SHARE_READ
     }
-    let mut file = options.read(true).open(base)?;
-    let identity = digest(&mut file)?;
+    let file = options.read(true).open(base)?;
     SESSION
         .set(Session {
-            _base: file,
-            identity,
+            base: file,
+            identity: OnceLock::new(),
             restore,
             save,
             disk: OnceLock::new(),
@@ -77,7 +90,7 @@ pub fn begin(base: &Path, restore: Option<PathBuf>, save: Option<PathBuf>) -> an
         .map_err(|_| anyhow::anyhow!("snapshot session already active"))
 }
 
-/// Publish only after guest power-off. Never truncate an existing file.
+/// Honor a CLI save request only after guest power-off.
 pub fn finish() -> anyhow::Result<Option<&'static Path>> {
     let Some(session) = SESSION.get() else {
         return Ok(None);
@@ -85,12 +98,19 @@ pub fn finish() -> anyhow::Result<Option<&'static Path>> {
     let Some(path) = session.save.as_deref() else {
         return Ok(None);
     };
+    save_to(path)?;
+    Ok(Some(path))
+}
+
+/// The player calls this after power-off or after the worker has stopped.
+/// Keep the layer alive across failed attempts and never replace an existing file.
+pub fn save_to(path: &Path) -> anyhow::Result<()> {
+    let session = SESSION.get().context("missing snapshot session")?;
     let disk = session
         .disk
         .get()
         .context("snapshot disk was not attached")?;
-    disk.write(path, session.identity)?;
-    Ok(Some(path))
+    disk.write(path, session.identity()?)
 }
 
 impl Disk {
@@ -188,7 +208,7 @@ impl LayerAttach for SnapshotLayer {
             size: layer.sector_size,
         };
         if let Some(path) = &session.restore {
-            disk.restore(path, session.identity)
+            disk.restore(path, session.identity()?)
                 .context("restore disk snapshot")?;
         }
         session

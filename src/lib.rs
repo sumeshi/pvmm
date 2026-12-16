@@ -15,9 +15,12 @@ pub mod launcher;
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "pvmm",
-    about = "Start one disposable UEFI guest. Close its window to discard changes. Run without arguments for the GUI."
+    about = "Start one disposable UEFI guest. CLI sessions discard changes unless saved. Run without arguments for the GUI."
 )]
 pub struct Launch {
+    /// Ask whether to keep disk changes when the GUI session ends.
+    #[arg(skip)]
+    pub ask_on_exit: bool,
     /// Local boot image (.iso or .vhdx)
     pub image: PathBuf,
     /// Send one Space to the ISO guest this many milliseconds after resume (100-5000)
@@ -95,7 +98,7 @@ mod tests {
     fn defaults_are_isolated() {
         let vm = Launch::try_parse_from(["pvmm", "test.VHDX"]).unwrap();
         assert_eq!(vm.boot(), Ok(Boot::Overlay));
-        assert!(!vm.network && !vm.debug);
+        assert!(!vm.network && !vm.debug && !vm.ask_on_exit);
         assert_eq!((vm.cpus, vm.memory), (2, 4096));
     }
 

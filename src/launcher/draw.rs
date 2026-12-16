@@ -66,7 +66,7 @@ impl<'a> Surface<'a> {
         width: i32,
         height: i32,
         scale: f32,
-        db: &Library,
+        page: &Page<'_>,
         ui: &'a mut Ui,
     ) -> io::Result<()> {
         if width == 0 || height == 0 {
@@ -96,7 +96,10 @@ impl<'a> Surface<'a> {
             SetBkMode(back, TRANSPARENT as i32);
             ui.buttons.clear();
             let mut view = Self { dc: back, w, h, ui };
-            view.draw(db);
+            match page {
+                Page::Launcher(db) => view.draw(db),
+                Page::Exit { guest_shutdown, .. } => view.exit_prompt(*guest_shutdown),
+            }
             if let Some((_, [x, y, r, b])) =
                 view.ui.buttons.iter().find(|a| Some(a.0) == view.ui.focus)
             {
@@ -217,7 +220,7 @@ impl<'a> Surface<'a> {
     }
     fn button(&mut self, a: Action, r: Area, s: &str, sz: i32) {
         let hover = self.control(a, r);
-        let (bg, line, fg) = if a == Start {
+        let (bg, line, fg) = if matches!(a, Start | Save) {
             let color = if hover { 0xcbbcff } else { ACCENT };
             (color, 0xcbbcff, 0x211836)
         } else if hover {
@@ -228,6 +231,37 @@ impl<'a> Surface<'a> {
         self.panel(r, 8, bg, line);
         self.text(r, s, sz, fg, true);
     }
+    fn exit_prompt(&mut self, guest_shutdown: bool) {
+        self.panel([0, 0, self.w, self.h], 0, BG, BG);
+        if self.ui.saving {
+            self.text([28, 50, 440, 40], "Saving disk snapshot…", 22, FG, false);
+            self.text(
+                [28, 96, 440, 28],
+                "Large images may take a few minutes. Keep PVMM open.",
+                15,
+                SUB,
+                false,
+            );
+            return;
+        }
+        self.text([28, 21, 440, 36], "Save disk changes?", 22, FG, false);
+        let detail = if guest_shutdown {
+            "The guest has shut down. Only disk changes can be saved."
+        } else {
+            "The VM was stopped abruptly. Recent writes may be missing."
+        };
+        self.text([28, 62, 440, 26], detail, 15, SUB, false);
+        self.text(
+            [28, 88, 440, 26],
+            "Restoring a snapshot starts the guest from a cold boot.",
+            15,
+            SUB,
+            false,
+        );
+        self.button(Discard, [190, 138, 110, 38], "Discard", 15);
+        self.button(Save, [312, 138, 156, 38], "Save snapshot", 15);
+    }
+
     fn draw(&mut self, db: &Library) {
         let (w, h) = (self.w, self.h);
         self.panel([0, 0, w, h], 0, BG, BG);
@@ -345,23 +379,11 @@ impl<'a> Surface<'a> {
         self.button(Options, [w - 76, 46, 40, 40], "\u{e712}", -17);
         self.resources(m);
         self.snapshots(m);
-        let hint = if let Some(p) = &self.ui.save {
-            format!(
-                "Save {} on guest shutdown  ×",
-                p.file_name().unwrap_or_default().to_string_lossy()
-            )
-        } else {
-            "Changes will be discarded when the session ends".into()
-        };
-        let hint_area = [w - 470, h - 54, 434, 36];
-        if self.ui.save.is_some() {
-            self.control(CancelSave, hint_area);
-        }
         self.text(
-            hint_area,
-            &hint,
+            [w - 470, h - 54, 434, 36],
+            "Choose whether to save disk changes when the session ends",
             13,
-            if self.ui.save.is_some() { ACCENT } else { SUB },
+            SUB,
             true,
         );
         if self.ui.boot_key {
@@ -484,12 +506,7 @@ impl<'a> Surface<'a> {
             self.dot(x, y, 1, BG);
         }
         self.text([302, 278, 246, 36], "Snapshots", 18, FG, false);
-        self.button(Restore, [w - 229, 278, 88, 36], "Open", 14);
-        if self.ui.save.is_some() {
-            self.button(CancelSave, [w - 132, 278, 96, 36], "Cancel save", 14);
-        } else {
-            self.button(Save, [w - 132, 278, 96, 36], "+ Create", 14);
-        }
+        self.button(Restore, [w - 172, 278, 136, 36], "Open snapshot", 14);
         let graph = [272, 329, gw, gh];
         self.ui.graph = graph;
         self.panel([272, 329, gw, gh + 79], 12, CARD, EDGE);
@@ -653,8 +670,6 @@ impl<'a> Surface<'a> {
                 "Restore and start",
                 14,
             );
-        } else {
-            self.button(Save, [w - 245, footer + 21, 146, 36], "+ New branch", 14);
         }
         self.button(SnapshotMenu, [w - 87, footer + 21, 35, 36], "\u{e712}", -15);
     }

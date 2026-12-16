@@ -73,7 +73,7 @@ pub fn options(mut launch: Launch) -> anyhow::Result<Options> {
         launch.image.display()
     );
     launch.boot().map_err(anyhow::Error::msg)?;
-    if launch.restore.is_some() || launch.save.is_some() {
+    if needs_snapshot_layer(&launch) {
         disklayer_ram::snapshot::begin(
             &launch.image,
             launch
@@ -85,6 +85,10 @@ pub fn options(mut launch: Launch) -> anyhow::Result<Options> {
         )?;
     }
     configure(launch, firmware)
+}
+
+fn needs_snapshot_layer(launch: &Launch) -> bool {
+    launch.ask_on_exit || launch.save.is_some() || launch.restore.is_some()
 }
 
 fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
@@ -113,7 +117,7 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
     opt.processors = launch.cpus;
     opt.boot_key_ms = launch.boot_key_ms;
     opt.nic = launch.network;
-    let snapshot = launch.save.is_some() || launch.restore.is_some();
+    let snapshot = needs_snapshot_layer(&launch);
     let file = DiskCliKind::File {
         path: launch.image,
         create_with_len: None,
@@ -169,6 +173,8 @@ pub async fn play(
     let (ready, opened) = mesh::oneshot();
     let boot_input = input.clone();
     let (done, closed) = mesh::oneshot();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let console_stop = stop.clone();
     std::thread::Builder::new()
         .name("console".into())
         .spawn(move || {
@@ -176,6 +182,7 @@ pub async fn play(
                 let mut first_key = true;
                 display::run(
                     Frame(view),
+                    &console_stop,
                     |focused| ready.send(focused),
                     |event| {
                         if first_key && matches!(event, Input::Key { down: true, .. }) {
@@ -219,8 +226,7 @@ pub async fn play(
                 }
             })?;
     }
-    // The upstream entry point terminates this single-VM process on return,
-    // including the console thread when the guest powers off first.
+    // Wait for a guest power event or confirmation that Quit stopped the worker.
     use futures::future::{Either, select};
     let mut console = Some(closed);
     loop {
@@ -241,15 +247,13 @@ pub async fn play(
         };
         match event {
             VmControllerEvent::ExitRequested { code } => {
-                if code == 0 && console.is_some() {
-                    if let Some(path) =
-                        disklayer_ram::snapshot::finish().context("save disk snapshot")?
-                    {
-                        tracing::info!(path = %path.display(), "saved disk snapshot");
-                        if std::env::args_os().len() == 1 {
-                            pvmm::launcher::saved(path);
-                        }
+                if code == 0 {
+                    let guest_shutdown = console.is_some();
+                    if let Some(closed) = console.take() {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let _ = closed.await;
                     }
+                    finish_session(guest_shutdown)?;
                 }
                 return Ok(code);
             }
@@ -257,11 +261,27 @@ pub async fn play(
             | VmControllerEvent::GuestHalt(e) => anyhow::bail!("{e}"),
             VmControllerEvent::WorkerStopped { error: None } => {
                 anyhow::ensure!(console.is_none(), "VM stopped unexpectedly");
+                finish_session(false)?;
                 return Ok(0);
             }
             VmControllerEvent::VncWorkerStopped { .. } => anyhow::bail!("unexpected VNC worker"),
         }
     }
+}
+
+#[cfg(windows)]
+fn finish_session(guest_shutdown: bool) -> anyhow::Result<()> {
+    use disklayer_ram::snapshot;
+    if pvmm::launcher::has_session() {
+        pvmm::launcher::finish(guest_shutdown, |path| {
+            snapshot::save_to(path).map_err(|e| format!("{e:#}"))
+        })?;
+    } else if guest_shutdown {
+        if let Some(path) = snapshot::finish().context("save disk snapshot")? {
+            tracing::info!(path = %path.display(), "saved disk snapshot");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -304,6 +324,25 @@ mod tests {
     }
 
     #[test]
+    fn launcher_can_save_without_a_preselected_path() {
+        for name in ["base.VHDX", "install.iso"] {
+            let mut launch = Launch::try_parse_from(["pvmm", name]).unwrap();
+            launch.ask_on_exit = true;
+            let opt = configure(launch, "MSVM.fd".into()).unwrap();
+            opt.validate_vm_options().unwrap();
+            if name.ends_with(".iso") {
+                assert!(opt.disk[0].is_dvd && opt.disk[0].read_only);
+                assert!(matches!(opt.disk[1].kind, DiskCliKind::SnapshotRam(None)));
+            } else {
+                assert!(matches!(
+                    opt.disk[0].kind,
+                    DiskCliKind::SnapshotRam(Some(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn build_iso_devices_with_and_without_network() {
         crate::DefaultPool::run_with(async |driver| {
             let dir = tempfile::tempdir().unwrap();
@@ -320,6 +359,7 @@ mod tests {
                         debug: false,
                         boot_key_ms: None,
                         save: None,
+                        ask_on_exit: false,
                         restore: None,
                         network,
                     },
@@ -383,6 +423,7 @@ mod tests {
                         debug: false,
                         boot_key_ms: None,
                         save: None,
+                        ask_on_exit: false,
                         restore: None,
                         network: false,
                     },
@@ -449,7 +490,15 @@ mod tests {
             let saved = tmp.path().join("disk.pvmm");
             std::fs::write(&iso, b"test image").unwrap();
             let mut original = None;
-            for phase in ["save", "restore", "restore"] {
+            for phase in [
+                "save",
+                "discard",
+                "late-save",
+                "restore",
+                "branch",
+                "reopen-branch",
+                "restore",
+            ] {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "player::tests::iso_snapshot_sessions"])
                     .env("PVMM_TEST_SESSION_DIR", tmp.path())
@@ -460,16 +509,29 @@ mod tests {
                 let bytes = std::fs::read(&saved).unwrap();
                 assert_eq!(original.get_or_insert_with(|| bytes.clone()), &bytes);
                 assert_eq!(std::fs::read(&iso).unwrap(), b"test image");
+                if phase == "discard" {
+                    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+                }
+                if phase == "late-save" {
+                    assert_eq!(std::fs::read(tmp.path().join("late.pvmm")).unwrap(), bytes);
+                }
             }
             return;
         };
         let dir = PathBuf::from(dir);
-        let save = std::env::var("PVMM_TEST_PHASE").unwrap() == "save";
+        let phase = std::env::var("PVMM_TEST_PHASE").unwrap();
+        let save = phase == "save";
+        let branch = dir.join("branch.pvmm");
         let path = dir.join("disk.pvmm");
         let mut launch = Launch::try_parse_from(["pvmm", "image.iso"]).unwrap();
         launch.image = dir.join("image.iso");
         launch.save = save.then(|| path.clone());
-        launch.restore = (!save).then(|| path.clone());
+        launch.ask_on_exit = matches!(phase.as_str(), "discard" | "late-save" | "branch");
+        launch.restore = match phase.as_str() {
+            "save" | "discard" | "late-save" => None,
+            "reopen-branch" => Some(branch.clone()),
+            _ => Some(path.clone()),
+        };
         disklayer_ram::snapshot::begin(&launch.image, launch.restore.clone(), launch.save.clone())
             .unwrap();
         let opt = configure(launch, "MSVM.fd".into()).unwrap();
@@ -492,8 +554,14 @@ mod tests {
                 .unwrap();
             let mut buf = [0xff; 512];
             mem.read_at(0, &mut buf).unwrap();
-            assert_eq!(buf, [if save { 0 } else { 7 }; 512]);
-            mem.write_at(0, &[if save { 7 } else { 9 }; 512]).unwrap();
+            let expected = match phase.as_str() {
+                "save" | "discard" | "late-save" => 0,
+                "reopen-branch" => 9,
+                _ => 7,
+            };
+            assert_eq!(buf, [expected; 512]);
+            mem.write_at(0, &[if expected == 0 { 7 } else { 9 }; 512])
+                .unwrap();
             disk.write_vectored(
                 &OwnedRequestBuffers::linear(0, 512, false).buffer(&mem),
                 42,
@@ -501,6 +569,15 @@ mod tests {
             )
             .await
             .unwrap();
+            drop(disk);
+            if phase == "late-save" {
+                disklayer_ram::snapshot::save_to(&dir.join("late.pvmm")).unwrap();
+            }
+            if phase == "branch" {
+                // A failed save after worker teardown must leave the disk available for retry.
+                assert!(disklayer_ram::snapshot::save_to(&path).is_err());
+                disklayer_ram::snapshot::save_to(&branch).unwrap();
+            }
             assert_eq!(
                 disklayer_ram::snapshot::finish().unwrap(),
                 save.then_some(path.as_path())

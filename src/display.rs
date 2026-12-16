@@ -144,6 +144,7 @@ impl Window {
 
 pub fn run(
     mut screen: impl Screen,
+    stop: &std::sync::atomic::AtomicBool,
     ready: impl FnOnce(bool),
     mut send: impl FnMut(Input),
 ) -> io::Result<()> {
@@ -158,7 +159,7 @@ pub fn run(
     let mut pixels = Vec::new();
     let mut held = BTreeSet::new();
     let mut pointer = (0, 0, 0);
-    loop {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         let mut msg = MSG::default();
         // SAFETY: user32 writes a MSG on this thread. Dispatch only those returned by PeekMessage.
         unsafe {
@@ -224,4 +225,5 @@ pub fn run(
         window.paint(&mut screen, &mut pixels)?;
         std::thread::sleep(Duration::from_millis(16));
     }
+    Ok(())
 }

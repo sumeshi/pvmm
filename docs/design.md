@@ -12,7 +12,7 @@ PVMM pins [OpenVMM 04288cf](https://github.com/microsoft/openvmm/tree/04288cfe65
 
 ## Sessions and storage
 
-`VmmMesh::new(..., true)` creates one VM per process. OpenVMM builds the configuration, starts the VM worker and handles `Resume`. Closing the window sends `Quit` and waits for the stop event. Guest shutdown leads to `ExitRequested` and process exit. A triple fault is an error.
+`VmmMesh::new(..., true)` creates one VM per process. OpenVMM builds the configuration, starts the VM worker and handles `Resume`. Closing the window sends `Quit` and waits for the stop event. Guest shutdown leads to `ExitRequested`. The player closes the console thread before handling the disk choice. A triple fault is an error.
 
 - In `openvmm_entry/src/lib.rs::disk_open_inner`, `MemoryDiff` prepends a `RamDiskLayerHandle` and opens the lower layer with `read_only=true`. The layered disk uses `write_through=false`. On Windows, `openvmm_helpers/src/disk.rs` opens VHDX files through `disk_vhdmp` with the `OpenVirtualDisk` read-only option. The extension check accepts uppercase `.VHDX` to prevent raw disk handling.
 - An ISO attaches as a SCSI DVD alongside a separate SCSI disk backed by `disklayer_ram`. Its contents disappear on exit unless explicitly saved. VHDX parent chains, encrypted images and network files remain unverified.
@@ -20,7 +20,7 @@ PVMM pins [OpenVMM 04288cf](https://github.com/microsoft/openvmm/tree/04288cfe65
 
 ### Disk snapshots
 
-The Win32 launcher and CLI share `Launch`. For save or restore only, `SnapshotRamHandle` creates the same RAM layer and registers it with the single in-process session. The preparation script installs `engine/snapshot.rs` in `disklayer_ram`. PVMM keeps the base open with Windows read sharing while computing SHA-256. Only standalone VHDX files are supported. Parent chains are not validated. Restoration populates a fresh RAM layer.
+The Win32 launcher and CLI share `Launch`. For every launcher session and CLI sessions with `--save` or `--restore`, `SnapshotRamHandle` creates the same RAM layer and registers it with the single in-process session. The preparation script installs `engine/snapshot.rs` in `disklayer_ram`. PVMM pins the base with Windows read sharing for the session. It computes and caches SHA-256 on restore or first save. Starting from a fresh base and discarding requires no hash pass. Only standalone VHDX files are supported. Parent chains are not validated. Restoration populates a fresh RAM layer.
 
 The `PVMMDS01` format stores the following fields in order. All integers are little-endian.
 
@@ -29,7 +29,9 @@ The `PVMMDS01` format stores the following fields in order. All integers are lit
 3. Records sorted by ascending sector number, each containing a sector number (`u64`) and its data.
 4. SHA-256 of all preceding bytes. This detects corruption but provides no signature or tamper protection.
 
-Only when OpenVMM maps `PowerOff` or `Hibernate` to exit code zero does PVMM take a read lock on the RAM layer and write a temporary file in the destination directory. It syncs the file and publishes it using `persist_noclobber`. Killing the process during a save may leave an incomplete temporary file. There is no session recovery after a failed save.
+The launcher offers **Discard** and **Save snapshot** after a successful guest power event (`PowerOff` or `Hibernate` mapped to exit code zero) or a user-requested stop confirmed by `WorkerStopped`. The latter can leave guest writes unflushed. Crashes, errors and unexpected worker exits bypass the prompt. CLI saves require an explicit path and a successful guest power event.
+
+The session retains a reference to the RAM layer after the disk device is dropped. The save thread takes a read lock on the layer and writes a temporary file in the destination directory. It syncs the file and publishes it using `persist_noclobber`. The prompt remains available for retry if the picker is cancelled or writing fails. Killing the process during a save may leave an incomplete temporary file. Process termination releases the RAM layer.
 
 Upstream `Guide/src/user_guide/openvmm/snapshots.md` explains that full VM restoration modifies `memory.bin`. Future full resume support will require copy-on-write memory, a matching disk captured at the same stop point and verification of device configuration. The current format covers disks only.
 
@@ -55,4 +57,4 @@ The path follows `VmbusRoot.c`, `VmbusP.h` and `VmbusChannel.c` in `MsvmPkg/Vmbu
 
 Win32 and GDI draw the image list, settings and snapshot graph. Parent links describe the graph only. Each snapshot restores independently with its original base. Removing a parent from history reconnects its children to the previous level. A new snapshot enters history only after a successful save.
 
-The launcher locks per-user history while open and reacquires the lock when recording a completed save. If another launcher holds the lock, PVMM displays the saved path. Select the same base and click **Open** to add the snapshot again.
+The launcher locks per-user history while open and reacquires the lock when recording a completed save. If another launcher holds the lock, PVMM displays the saved path. Select the same base and click **Open snapshot** to add the snapshot again.
