@@ -4,11 +4,11 @@ use crate::cli_args::{DiskCliKind, Options};
 use crate::vm_controller::{VmControllerEvent, VmControllerRpc};
 use anyhow::Context;
 use clap::Parser;
+#[cfg(windows)]
+use input_core::{InputData, KeyboardData, MouseData};
 use pvmm::{Boot, Launch};
 #[cfg(windows)]
 use pvmm::{Input, display};
-#[cfg(windows)]
-use input_core::{InputData, KeyboardData, MouseData};
 use std::path::PathBuf;
 
 pub fn parse_launch() -> anyhow::Result<Launch> {
@@ -276,8 +276,7 @@ mod tests {
     use super::*;
     #[test]
     fn iso_key_delay_reaches_player_options() {
-        let launch =
-            Launch::try_parse_from(["pvmm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
+        let launch = Launch::try_parse_from(["pvmm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
         let opt = configure(launch, "MSVM.fd".into()).unwrap();
         assert_eq!(opt.boot_key_ms, Some(1500));
         assert!(opt.gfx && !opt.paused);

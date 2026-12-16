@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn path_is_data() {
-        let path = r"C:\vm files\試験,ro;create=8G.iso";
+        let path = r"C:\vm files\test-🧪,ro;create=8G.iso";
         let vm =
             Launch::try_parse_from(["pvmm", path, "--network", "--cpus", "4", "--memory", "2048"])
                 .unwrap();

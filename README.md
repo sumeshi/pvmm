@@ -1,31 +1,31 @@
 # PVMM — Portable VMM
 
-Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM プレイヤー。起動ごとに新しいメモリ上の書き込み層を使い、通常は終了すると変更が消えます。ネットワークは明示的に指定したときだけ接続します。
+PVMM is a disposable VM player for Windows 11 x64, written in Rust and built on OpenVMM. Open an ISO or VHDX, run a guest and close the window to discard changes. Each session starts with a new writable layer in RAM. Networking is off by default.
 
-**開発中の Windows 11 向けプレイヤーです。** 信頼できるテスト用イメージを使用してください。悪意のあるゲストに対する隔離の強度は未評価です。
+**Use trusted test images only.** PVMM is under development. Isolation against malicious guests has not been evaluated.
 
-## Windows で試す
+## Quick start
 
-1. CPU の仮想化支援機能を BIOS/UEFI で有効にします。「Windows の機能」で「Windows ハイパーバイザー プラットフォーム」(`HypervisorPlatform`) を有効にして再起動します。Home / Pro はそれぞれ検証が必要です。
-2. [GitHub Actions の Windows x64](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml) で、対象のコミットの成功した実行を開きます。**Artifacts** の **pvmm-windows-x64** をダウンロードし、ZIP 全体を展開します。EXE の隣に `MSVM.fd` が必要です。
-3. `pvmm.exe` をダブルクリックし、ISO / VHDX をウィンドウにドロップするか選択します。CPU・メモリを調整し、**起動** を押します。ネットワークは初期状態でオフです。Tab / Shift+Tab で移動、Space / Enter で選択、Esc でランチャーを閉じられます。
-4. ゲスト内からシャットダウンするか、ゲスト画面の × で停止します。通常は変更をすべて破棄します。
+1. Enable CPU virtualization in BIOS or UEFI. In **Turn Windows features on or off**, enable **Windows Hypervisor Platform** (`HypervisorPlatform`) and restart Windows. Hardware validation is pending for both Home and Pro.
+2. Open a successful [Windows x64 build](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml) for your commit. Under **Artifacts**, download **pvmm-windows-x64** and extract the entire ZIP. Keep `MSVM.fd` next to `pvmm.exe`. Supply your own guest OS.
+3. Double-click `pvmm.exe`. Drop an ISO or VHDX onto the window or click **Open image**. Adjust CPU and memory, then click **Start**. Use Tab or Shift+Tab to move, Space or Enter to select and Esc to exit the launcher.
+4. Shut down from inside the guest for a clean exit. Closing the guest window or pressing Alt+F4 stops the VM immediately. A guest reboot keeps changes in the current session.
 
-## ランチャー
+Guests need x64 UEFI and Hyper-V synthetic device support. Defaults are 2 vCPUs, 4096 MiB of RAM and no network adapter. An ISO boots from a read-only DVD with a blank 32 GiB disk attached. A VHDX boots with a writable layer over the read-only base. Disk writes consume additional host memory.
 
-左の一覧でイメージを切り替えます。名前の横の丸をクリックすると、識別用の色を10色から選べます。イメージと保存点のパス、分岐、色、CPU、メモリの設定は `%LOCALAPPDATA%\PVMM\launcher.json` に記録します。一覧や履歴から外してもファイルは残ります。ネットワークは起動時とイメージ切り替え時にオフに戻ります。
+## Launcher
 
-## ディスクのスナップショット
+Switch images in the sidebar. Click the circle next to the image name to choose one of ten colors. PVMM stores image and snapshot paths, branches, colors, CPU and memory settings in `%LOCALAPPDATA%\PVMM\launcher.json`. Removing an entry from the list or history leaves its file on disk. Networking resets to off when you open the launcher or switch images.
 
-保存形式は `.pvmm` です。改名前の保存ファイルとの互換性はありません。
+## Disk snapshots
 
-- **保存**　起動前に「＋ 作成」で新しい `.pvmm` ファイル名を指定します。ゲスト内からシャットダウンするとディスク差分を保存します。ゲスト画面の ×、Alt+F4、強制終了では保存しません。既存ファイルは上書きできません。
-- **復元**　同じ ISO / VHDX を選び、グラフ上の保存点を選択して「復元して起動」を押します。変更は RAM 内だけに反映されます。別名の保存先も指定すれば、復元元を保持したまま別の時点を残せます。外部の保存ファイルは「開く」で追加できます。初期状態に戻すには「ベースイメージ」を選びます。
-- **保存範囲**　ゲストは毎回コールドブートします。メモリ、CPU、デバイス、UEFI 設定は保存しません。ISO 起動時の対象は追加の 32 GiB ディスクです。Live OS の RAM 上のファイルは残りません。ISO も再接続されます。
+- **Save** — Before starting the VM, click **+ Create** and choose a new `.pvmm` file. Shut down from inside the guest to save the disk changes. Closing the window, pressing Alt+F4 or killing the process discards the session. PVMM never overwrites an existing snapshot.
+- **Restore** — Select the same ISO or VHDX, choose a snapshot in the graph and click **Restore and start**. To branch, choose a new save destination before starting. The original snapshot stays intact. Use **Open** to import a snapshot or select **Base image** to start fresh.
+- **Scope** — The guest always cold boots. Snapshots exclude memory, CPU, device and UEFI state. For ISO sessions, only the extra 32 GiB disk is saved. The ISO is attached again on restore. Files in a live OS RAM filesystem disappear.
 
-起動前にイメージ全体の SHA-256 を計算するため、保存・復元を選ぶと大きなイメージでは時間がかかります。保存ファイルは暗号化されません。内容を信頼できるファイルだけを使用してください。復元には差分全体を展開するホスト RAM が必要です。
+Saving or restoring requires hashing the entire base image before boot, which can take time. Restoring requires enough host RAM for the full disk delta. Snapshot files are unencrypted. Only load trusted files. Files created before the PVMM rename are incompatible.
 
-## PowerShell から起動
+## PowerShell
 
 ```powershell
 .\pvmm.exe --help
@@ -36,35 +36,31 @@ Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM �
 .\pvmm.exe C:\images\base.vhdx --restore .\clean.pvmm --save .\next.pvmm
 ```
 
-ビルドは `main` の更新時（ドキュメントのみの変更を除く）と **Run workflow** からの手動実行時に行います。成果物の保存期間は14日間です。CI では単体・統合テストと ZIP 展開後のランチャー開閉と `--help` を確認します。ゲストの起動には Windows 11 実機での検証が必要です。
+## Windows ISO stuck at “Press any key”
 
-## Windows ISO で「Press any key」が残る場合
-
-ゲスト画面は VM の実行開始前に開きます。通常は画面を選択してキーを押します。反応がなければ一度ウィンドウを閉じ、PowerShell で次のように起動します。
+The guest window opens before the VM starts running. Click the window and press a key. If the guest does not respond, close the window and try a timed Space key.
 
 ```powershell
 .\pvmm.exe --debug --boot-key-ms 1500 .\Windows11.iso
 ```
 
-ISO 専用のオプションです。VM の再開処理が戻ってから指定したミリ秒（100〜5000）後に、ゲストだけにスペースの押下と解放を1回送ります。画面の検出はしません。タイミングによっては入力が捨てられたり、別のゲスト画面に届いたりするため、キー待ちがあるイメージでのみ使ってください。省略時は自動入力しません。
+For ISO boots, `--boot-key-ms` sends one Space press and release to the guest 100–5000 ms after the VM resume call returns. It does not detect the prompt. The key can arrive too early or reach a later screen. Use it only with images that prompt for a key. Automatic input is off by default. The launcher offers a two-second delay under **Settings**.
 
-## 起動に失敗したら
+## Startup diagnostics
 
-書き込み可能なフォルダで、普段の起動コマンドに `--debug` を追加します。配布版 EXE で使えます。
+Add `--debug` to your normal command in a writable directory. This works with the packaged executable.
 
 ```powershell
 .\pvmm.exe --debug .\alpine-standard-3.25.1-x86_64.iso
 ```
 
-実行したフォルダに `pvmm-<時刻>-<プロセスID>.log` を作り、保存先を画面に表示します。Windows ビルド、WHP 関数の有無、VM 設定、起動の進捗、エラーを記録します。Rust の panic ではバックトレースも記録します。通常のトレースは 16 MiB で打ち切り、致命的なエラーはその後も追記します。ログにはローカルのファイルパスなどが含まれることがあるため、共有前に確認してください。オプションを外すとログファイルは作成しません。
+PVMM prints the path to `pvmm-<timestamp>-<pid>.log` in the working directory. The log includes the Windows build, WHP function availability, VM settings, startup progress, errors and Rust panic backtraces. Routine tracing stops at 16 MiB. Fatal errors can still be appended. Review logs for personal information such as local paths before sharing. Without `--debug`, PVMM creates no log file.
 
-Windows 10 では必要な WHP 関数が揃わない場合があります。[診断ログの見方](docs/testing.md) を参照してください。動作対象は引き続き Windows 11 x64 です。
+Windows 10 may lack required WHP functions. PVMM targets Windows 11 x64. See the [diagnostic guide](docs/testing.md).
 
-## ローカルでビルドする
+## Build locally
 
-ビルドには Git、PowerShell 7.3 以降、Rust stable MSVC x64 (1.97 以上)、Visual Studio 2022 C++ デスクトップ開発ツール (v143)、Windows 11 SDK 10.0.26100 以降が必要です。短いパスにチェックアウトし、x64 Developer PowerShell から実行します。初回は GitHub と crates.io に接続します。
-
-リポジトリ直下で次を実行します。
+Install Git, PowerShell 7.3 or later, stable x64 MSVC Rust 1.97 or later, Visual Studio 2022 Desktop development with C++ (v143) and Windows 11 SDK 10.0.26100 or later. Use a short checkout path. In x64 Developer PowerShell, run the following from the repository root. The first build needs access to GitHub and crates.io.
 
 ```powershell
 pwsh -File .\scripts\build.ps1
@@ -72,11 +68,11 @@ pwsh -File .\scripts\build.ps1
 .\target\portable-debug\pvmm.exe C:\images\base.vhdx --cpus 4 --memory 8192 --network
 ```
 
-既定は 2 vCPU、4096 MiB、NIC なし。ISO は読み取り専用 DVD と空の 32 GiB 仮想ディスク、VHDX は読み取り専用のベースと書き込み可能な差分を接続します。UEFI x64 と Hyper-V 合成デバイスに対応したゲストが必要です。ディスクに書いた分だけ追加のホストメモリを使うため、空き容量に注意してください。
+Run `cargo run --locked --example launcher` to preview the UI without building OpenVMM.
 
-ゲスト OS のシャットダウンで終了します。画面の閉じるボタンまたは Alt+F4 で VM を停止します。こちらはゲストの正常なシャットダウンを待ちません。ゲスト内の再起動では差分を維持し、プロセス終了時に破棄します。
+Run `pwsh -File .\scripts\build.ps1 -Release` for an optimized build. Outputs are `target/portable-release/` and `target/pvmm-release.zip`. DLL and license reviews are pending before distribution.
 
-`pwsh -File .\scripts\build.ps1 -Release` で最適化版をビルドします。出力先は `target/portable-release/` と `target/pvmm-release.zip` です。実行時は `pvmm.exe` と `MSVM.fd` を同じフォルダに置きます。ゲスト OS は含みません。配布前の依存 DLL とライセンス確認は未完了です。
+GitHub Actions builds on pushes to `main` except documentation-only changes, or manually via **Run workflow**. Artifacts expire after 14 days. CI runs unit and integration tests, extracts the ZIP, opens and closes the launcher and runs `--help`. Guest boot still needs testing on Windows 11 hardware.
 
-- [OpenVMM の調査、構成と制約](docs/design.md)
-- [検証手順と実施結果](docs/testing.md)
+- [OpenVMM integration and design decisions](docs/design.md)
+- [Test procedures and results](docs/testing.md)

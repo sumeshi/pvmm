@@ -174,7 +174,7 @@ pub(crate) fn edit<T>(
         .write(true)
         .open(file.with_extension("lock"))?;
     lock.try_lock()
-        .map_err(|_| io::Error::other("別のウィンドウで履歴を編集中です。"))?;
+        .map_err(|_| io::Error::other("Another window is editing the launcher history."))?;
     let mut db = Library::read(file)?;
     let result = operation(&mut db)?;
     db.write(file)?;
@@ -190,7 +190,7 @@ mod tests {
         let file = dir.path().join("ui.json");
         let vm = edit(&file, |db| {
             db.select("test.iso".into());
-            db.select("日本語.vhdx".into());
+            db.select("image-💿.vhdx".into());
             db.select("test.iso".into());
             assert_eq!(db.images.len(), 2);
             let m = &mut db.images[0];

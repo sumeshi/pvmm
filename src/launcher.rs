@@ -56,14 +56,14 @@ pub fn saved(path: &Path) {
         });
         if let Err(e) = result {
             error(&format!(
-                "保存しましたが、履歴を更新できませんでした。\n{}\n{e}",
+                "Snapshot saved, but the history could not be updated.\n{}\n{e}",
                 path.display()
             ));
             return;
         }
     }
     notice(
-        &format!("ディスクを保存しました。\n{}", path.display()),
+        &format!("Disk snapshot saved.\n{}", path.display()),
         MB_ICONINFORMATION,
     );
 }
@@ -104,14 +104,14 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
         lpstrFile: buf.as_mut_ptr(),
         nMaxFile: buf.len() as u32,
         lpstrFilter: if action == Image {
-            w!("OS イメージ\0*.iso;*.vhdx\0")
+            w!("OS images\0*.iso;*.vhdx\0")
         } else {
-            w!("ディスク スナップショット\0*.pvmm\0")
+            w!("Disk snapshots\0*.pvmm\0")
         },
         lpstrTitle: match action {
-            Image => w!("起動イメージ"),
-            Save => w!("新しいスナップショットの保存先"),
-            _ => w!("スナップショットを開く"),
+            Image => w!("Select a boot image"),
+            Save => w!("Save a new snapshot"),
+            _ => w!("Open snapshot"),
         },
         Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT,
         ..Default::default()
@@ -128,7 +128,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
         };
         if result == 0 {
             if CommDlgExtendedError() != 0 {
-                error("ファイル選択画面を開けませんでした。");
+                error("Could not open the file dialog.");
             }
             return None;
         }
@@ -142,7 +142,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("pvmm")))
     {
-        error("保存先には未使用の .pvmm ファイル名を指定してください。");
+        error("Choose a new .pvmm file name.");
         return None;
     }
     Some(path)
@@ -188,7 +188,7 @@ impl Ui {
     fn add(&mut self, db: &mut Library, path: PathBuf) {
         let ext = path.extension().unwrap_or_default();
         if !path.is_file() {
-            error("ファイルが見つかりません。");
+            error("File not found.");
             return;
         }
         if ext.eq_ignore_ascii_case("pvmm") && !db.images.is_empty() {
@@ -201,7 +201,7 @@ impl Ui {
             db.select(path);
             self.reset(db.current);
         } else {
-            error("ISO または VHDX を選択してください。");
+            error("Select an ISO or VHDX file.");
         }
     }
     fn activate(&mut self, hwnd: HWND, db: &mut Library, a: Action) -> Option<Launch> {
@@ -227,12 +227,12 @@ impl Ui {
             Options | Settings | SnapshotMenu => {
                 let items = match a {
                     Options => vec![
-                        (Palette, "色を変更"),
-                        (Image, "イメージを開く…"),
-                        (Forget, "一覧から外す"),
+                        (Palette, "Change color"),
+                        (Image, "Open image…"),
+                        (Forget, "Remove from list"),
                     ],
                     Settings => {
-                        let mut v = vec![(Reset, "CPU・メモリ・ネットワークを初期化")];
+                        let mut v = vec![(Reset, "Reset session settings")];
                         if m.path
                             .extension()
                             .is_some_and(|x| x.eq_ignore_ascii_case("iso"))
@@ -240,18 +240,18 @@ impl Ui {
                             v.push((
                                 BootKey,
                                 if self.boot_key {
-                                    "起動キーの自動送信をオフ"
+                                    "Disable automatic Space key"
                                 } else {
-                                    "起動時にスペースを送信（2秒後）"
+                                    "Send Space 2 seconds after boot"
                                 },
                             ));
                         }
                         v
                     }
                     _ => {
-                        let mut v = vec![(Restore, "スナップショットを開く…")];
+                        let mut v = vec![(Restore, "Open snapshot…")];
                         if self.node != 0 {
-                            v.push((Detach, "履歴から外す"));
+                            v.push((Detach, "Remove from history"));
                         }
                         v
                     }
@@ -314,9 +314,9 @@ impl Ui {
                     .chain(vm.restore.iter())
                     .find(|p| !p.is_file())
                 {
-                    error(&format!("ファイルが見つかりません。\n{}", path.display()));
+                    error(&format!("File not found.\n{}", path.display()));
                 } else if vm.save.as_ref().is_some_and(|p| p.exists()) {
-                    error("保存先には未使用のファイル名を指定してください。");
+                    error("Choose a file name that is not already in use.");
                 } else {
                     return Some(vm);
                 }
@@ -608,10 +608,10 @@ pub fn preview() -> io::Result<()> {
     m.cpu = 4;
     m.ram = 8192;
     for (name, parent) in [
-        ("初期設定完了", 0),
-        ("開発環境", 1),
-        ("VS Code 導入後", 2),
-        ("検証環境", 1),
+        ("Initial setup", 0),
+        ("Development", 1),
+        ("VS Code installed", 2),
+        ("Testing", 1),
     ] {
         m.attach(format!("{name}.pvmm").into(), parent);
     }

@@ -26,7 +26,7 @@ fn name(path: &Path) -> String {
 }
 fn stat(path: &Path) -> (String, String) {
     let Ok(info) = path.metadata() else {
-        return (String::new(), "ファイルが見つかりません".into());
+        return (String::new(), "File not found".into());
     };
     let ticks = info.last_write_time();
     let time = FILETIME {
@@ -170,10 +170,8 @@ impl<'a> Surface<'a> {
         unsafe {
             let family = if icon {
                 w!("Segoe Fluent Icons")
-            } else if s.is_ascii() {
-                w!("Segoe UI")
             } else {
-                w!("Yu Gothic UI")
+                w!("Segoe UI")
             };
             let weight = if !icon && (sz >= 16 || c == FG || c == ACCENT) {
                 600
@@ -234,7 +232,7 @@ impl<'a> Surface<'a> {
         let (w, h) = (self.w, self.h);
         self.panel([0, 0, w, h], 0, BG, BG);
         self.panel([0, 0, 236, h], 0, SIDE, EDGE);
-        self.text([23, 22, 150, 34], "仮想マシン", 13, SUB, false);
+        self.text([23, 22, 150, 34], "Virtual machines", 13, SUB, false);
         self.button(Image, [187, 26, 27, 27], "\u{e710}", -13);
         self.ui.rows = ((h - 145) / 53).max(1) as usize;
         self.ui.top = self
@@ -296,14 +294,14 @@ impl<'a> Surface<'a> {
             );
             self.text(
                 [cx - 230, y + 11, 460, 44],
-                "＋   イメージを開く",
+                "+    Open image",
                 18,
                 ACCENT,
                 true,
             );
             self.text(
                 [cx - 230, y + 56, 460, 34],
-                "ISO または VHDX をここにドロップ",
+                "Drop an ISO or VHDX file here",
                 14,
                 SUB,
                 true,
@@ -316,7 +314,7 @@ impl<'a> Surface<'a> {
             self.panel([13, h - 57, 208, 42], 7, BUTTON, BUTTON);
         }
         self.text([24, h - 57, 27, 42], "\u{e713}", -17, SUB, true);
-        self.text([60, h - 57, 141, 42], "設定", 14, FG, false);
+        self.text([60, h - 57, 141, 42], "Settings", 14, FG, false);
         let hot = self.control(Palette, [272, 35, 62, 62]);
         self.dot(303, 66, 30, if hot { HOVER } else { BUTTON });
         self.dot(303, 66, 17, COLORS[m.color]);
@@ -330,7 +328,7 @@ impl<'a> Surface<'a> {
         .min(limit);
         self.text([352, 34, tw, 38], &title, 27, FG, false);
         self.dot(365 + tw, 54, 4, 0x9596a5);
-        self.text([376 + tw, 37, 58, 34], "停止中", 13, SUB, false);
+        self.text([376 + tw, 37, 58, 34], "Stopped", 13, SUB, false);
         self.text([352, 74, 17, 23], "\u{eda2}", -14, SUB, true);
         let hot = self.control(Image, [376, 73, w - 625, 27]);
         self.text(
@@ -343,17 +341,17 @@ impl<'a> Surface<'a> {
             if hot { ACCENT } else { SUB },
             false,
         );
-        self.button(Start, [w - 194, 46, 108, 40], "▶   起動", 15);
+        self.button(Start, [w - 194, 46, 108, 40], "▶   Start", 15);
         self.button(Options, [w - 76, 46, 40, 40], "\u{e712}", -17);
         self.resources(m);
         self.snapshots(m);
         let hint = if let Some(p) = &self.ui.save {
             format!(
-                "ゲストのシャットダウン時に {} を保存  ×",
+                "Save {} on guest shutdown  ×",
                 p.file_name().unwrap_or_default().to_string_lossy()
             )
         } else {
-            "終了時にセッションの変更を破棄します".into()
+            "Changes will be discarded when the session ends".into()
         };
         let hint_area = [w - 470, h - 54, 434, 36];
         if self.ui.save.is_some() {
@@ -369,7 +367,7 @@ impl<'a> Surface<'a> {
         if self.ui.boot_key {
             self.text(
                 [272, h - 54, 182, 36],
-                "起動キー送信   2 秒後",
+                "Send Space after 2s",
                 13,
                 ACCENT,
                 false,
@@ -398,8 +396,8 @@ impl<'a> Surface<'a> {
         self.panel([272, 132, self.w - 308, 115], 12, CARD, EDGE);
         for (i, (glyph, label)) in [
             ("\u{e950}", "CPU"),
-            ("\u{e977}", "メモリ"),
-            ("\u{e774}", "ネットワーク"),
+            ("\u{e977}", "Memory"),
+            ("\u{e774}", "Network"),
         ]
         .iter()
         .enumerate()
@@ -412,7 +410,11 @@ impl<'a> Surface<'a> {
             self.text([x + 27, 150, width - 60, 29], label, 14, 0xcacbd5, false);
             if i < 2 {
                 let (value, minus, plus) = if i == 0 {
-                    (format!("{} コア", m.cpu), CpuDown, CpuUp)
+                    (
+                        format!("{} core{}", m.cpu, if m.cpu == 1 { "" } else { "s" }),
+                        CpuDown,
+                        CpuUp,
+                    )
                 } else if m.ram == 512 {
                     ("512 MB".into(), RamDown, RamUp)
                 } else {
@@ -438,7 +440,7 @@ impl<'a> Surface<'a> {
                 let hot = self.control(Network, [x - 10, 148, width - 29, 85]);
                 self.text(
                     [x, 187, 85, 36],
-                    if on { "オン" } else { "オフ" },
+                    if on { "On" } else { "Off" },
                     16,
                     if on { ACCENT } else { FG },
                     false,
@@ -481,12 +483,12 @@ impl<'a> Surface<'a> {
             self.dot(x, y, 3, ACCENT);
             self.dot(x, y, 1, BG);
         }
-        self.text([302, 278, 246, 36], "スナップショット", 18, FG, false);
-        self.button(Restore, [w - 229, 278, 88, 36], "開く", 14);
+        self.text([302, 278, 246, 36], "Snapshots", 18, FG, false);
+        self.button(Restore, [w - 229, 278, 88, 36], "Open", 14);
         if self.ui.save.is_some() {
-            self.button(CancelSave, [w - 132, 278, 96, 36], "保存を取消", 14);
+            self.button(CancelSave, [w - 132, 278, 96, 36], "Cancel save", 14);
         } else {
-            self.button(Save, [w - 132, 278, 96, 36], "＋  作成", 14);
+            self.button(Save, [w - 132, 278, 96, 36], "+ Create", 14);
         }
         let graph = [272, 329, gw, gh];
         self.ui.graph = graph;
@@ -589,7 +591,7 @@ impl<'a> Surface<'a> {
                 self.dot(x, y, radius / 3, tone);
             }
             let title = if i == 0 {
-                "ベースイメージ".into()
+                "Base image".into()
             } else {
                 name(m.disk(i))
             };
@@ -632,22 +634,27 @@ impl<'a> Surface<'a> {
         self.panel([292, footer + 21, 36, 36], 9, 0x312d42, 0x312d42);
         self.text([292, footer + 21, 36, 36], "\u{e8b7}", -17, ACCENT, true);
         let label = if self.ui.node == 0 {
-            "ベースイメージ".into()
+            "Base image".into()
         } else {
             name(disk)
         };
-        self.text([341, footer + 13, w - 580, 26], &label, 15, FG, false);
+        self.text([341, footer + 13, w - 600, 26], &label, 15, FG, false);
         self.text(
-            [341, footer + 39, w - 580, 24],
+            [341, footer + 39, w - 600, 24],
             &stat(disk).1,
             13,
             SUB,
             false,
         );
         if self.ui.node > 0 {
-            self.button(Start, [w - 215, footer + 21, 116, 36], "復元して起動", 14);
+            self.button(
+                Start,
+                [w - 245, footer + 21, 146, 36],
+                "Restore and start",
+                14,
+            );
         } else {
-            self.button(Save, [w - 215, footer + 21, 116, 36], "＋ 分岐を作成", 14);
+            self.button(Save, [w - 245, footer + 21, 146, 36], "+ New branch", 14);
         }
         self.button(SnapshotMenu, [w - 87, footer + 21, 35, 36], "\u{e712}", -15);
     }
