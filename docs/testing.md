@@ -5,10 +5,11 @@
 | Area | Evidence |
 | --- | --- |
 | CLI, arguments, input conversion and history | 12 tests passed on Linux, including session argument round trips and concurrent history updates |
-| OpenVMM integration | 6 tests passed on Linux covering boot key options, deferred save after disk teardown, overwrite refusal and retry, branch restoration across processes, configuration, ISO devices, NIC selection and VHDX writes and reopening |
-| Upstream disk_layered and disklayer_ram | 6 and 18 tests passed on Linux respectively. The delta and export tests cover bounded sparse batches, 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
+| OpenVMM integration | 7 tests passed on Linux covering Windows 11 mode, boot key options, deferred save after disk teardown, overwrite refusal and retry, branch restoration across processes, configuration, ISO devices, NIC selection and VHDX writes and reopening |
+| Upstream disk_layered and disklayer_ram | 6 and 19 tests passed on Linux respectively. The delta and export tests cover legacy ISO geometry, bounded sparse batches, 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
 | Windows x64 | Rust type checks passed for the frontend, openvmm_entry, openvmm_resources, openvmm_hypervisors and their tests |
-| Earlier CLI executable and ZIP | [Windows x64 CI](https://github.com/sumeshi/pvmm/actions/runs/49633281007) passed Rust and OpenVMM integration tests, built the release, extracted the ZIP, checked required files and `--help`, and uploaded the artifact |
+| Windows package | [Windows x64 CI](https://github.com/sumeshi/pvmm/actions/runs/49783918933) passed the build, extracted ZIP, metadata, launcher and diagnostic checks. |
+| GUI Start | [Previous package](https://github.com/sumeshi/pvmm/actions/runs/49778584918) reproduced OS error 50. [Fixed package](https://github.com/sumeshi/pvmm/actions/runs/49788328119) reached the expected missing firmware check on Windows Server 2025. |
 | Windows 11 Home and Pro hardware | Pending. CI uses Windows Server 2025 |
 | Alpine and WinPE boot, display, input, guest I/O, connectivity and forced termination | Pending on both editions |
 
@@ -105,6 +106,8 @@ On Windows 11 with Rust MSVC, run `cargo run --locked --example launcher` to pre
 7. Compare the base SHA-256 after each test. Kill the PVMM process during a guest write and during a save. Check for incomplete temporary files. Verify CLI sessions never prompt and that a window close skips CLI `--save`.
 
 ### Release regression checks
+
+To reproduce the child process check without booting a guest, copy only `pvmm.exe` to a new writable directory with spaces in its name. Open the launcher, select an ISO and click **Start**. The guest process should report the missing `MSVM.fd`. Use the full extracted package for the remaining tests.
 
 1. Open the extracted EXE in Explorer and from PowerShell, including from a folder with spaces. Start two VMs. If startup fails, record the executable path and both Windows launch errors if shown. Test the same ISO using `pvmm.exe --debug image.iso` to distinguish process launch from WHP initialization.
 2. Start with automatic discard enabled, change the global setting and verify that the running guest still shows auto-discard. Choose **Ask on exit for this session**, check that the indicator clears and shut down to save. Repeat in the opposite direction. A running guest must never silently adopt a new discard setting.
