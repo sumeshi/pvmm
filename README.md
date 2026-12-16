@@ -1,6 +1,8 @@
 # PVMM
 
-**PVMM is a portable Windows 11 x64 wrapper for [Microsoft OpenVMM](https://github.com/microsoft/openvmm).** It embeds OpenVMM in `pvmm.exe` and adds a launcher, disposable sessions and disk snapshots. No separate OpenVMM installation is required.
+**PVMM is a lightweight, portable frontend for [Microsoft OpenVMM](https://github.com/microsoft/openvmm), designed for disposable virtual machines on Windows.**
+
+PVMM targets Windows 11 x64 and embeds OpenVMM in `pvmm.exe`. No separate OpenVMM installation is required.
 
 Thank you to the OpenVMM maintainers and contributors for sharing the virtualization engine, device implementations and documentation that make PVMM possible.
 
