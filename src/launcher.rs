@@ -218,11 +218,16 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
     Some(path)
 }
 
+struct DiskJob {
+    started: std::time::Instant,
+    worker: std::thread::JoinHandle<Result<(Action, PathBuf), String>>,
+}
+
 #[derive(Default)]
 struct Ui {
     children: Vec<(Launch, std::process::Child)>,
     node: usize,
-    job: Option<std::thread::JoinHandle<Result<(Action, PathBuf), String>>>,
+    job: Option<DiskJob>,
     network: bool,
     boot_key: bool,
     palette: bool,
@@ -282,6 +287,15 @@ impl Ui {
                 error("Could not start the disk operation.");
                 return;
             }
+            progress(
+                if action == Save {
+                    "Preparing snapshot"
+                } else {
+                    "Writing disk image"
+                },
+                0,
+                0,
+            );
             match std::thread::Builder::new()
                 .name("disk-output".into())
                 .stack_size(8 * 1024 * 1024)
@@ -289,7 +303,12 @@ impl Ui {
                     write(&path)?;
                     Ok((action, path))
                 }) {
-                Ok(job) => self.job = Some(job),
+                Ok(worker) => {
+                    self.job = Some(DiskJob {
+                        started: std::time::Instant::now(),
+                        worker,
+                    })
+                }
                 Err(e) => {
                     KillTimer(hwnd, 1);
                     error(&e.to_string());
@@ -415,7 +434,7 @@ impl Ui {
                 if db.always_discard
                     || confirm(
                         hwnd,
-                        "Always discard changes when a session ends? To keep changes, use the guest window system menu before shutting down.",
+                        "Discard changes without asking for all future VM sessions?",
                     )
                 {
                     db.always_discard = !db.always_discard;
@@ -658,14 +677,15 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<()> {
                     continue;
                 }
                 WM_TIMER if msg.wParam == 1 => {
-                    if !ui.job.as_ref().is_some_and(|task| task.is_finished()) {
-                        if exit {
-                            InvalidateRect(hwnd, null_mut(), 0);
-                        }
+                    let Some(job) = &ui.job else {
+                        continue;
+                    };
+                    if !job.worker.is_finished() {
+                        InvalidateRect(hwnd, null_mut(), 0);
                         continue;
                     }
                     KillTimer(hwnd, 1);
-                    match ui.job.take().unwrap().join() {
+                    match ui.job.take().unwrap().worker.join() {
                         Ok(Ok((Save, path))) => {
                             saved(&path);
                             return Ok(());
@@ -860,7 +880,6 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<()> {
                             ui.focus = None;
                             if let Some(path) = choose(hwnd, Save) {
                                 let write = *write;
-                                progress("Preparing snapshot", 0, 0);
                                 ui.start_job(hwnd, Save, path, write);
                             }
                         }
@@ -923,7 +942,7 @@ fn window(page: Page<'_>) -> io::Result<()> {
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
         let mut rect = RECT {
             right: if exit { 496 } else { 1152 },
-            bottom: if exit { 202 } else { 744 },
+            bottom: if exit { 160 } else { 744 },
             ..Default::default()
         };
         AdjustWindowRect(&mut rect, style, 0);

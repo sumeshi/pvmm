@@ -108,7 +108,7 @@ On Windows 11 with Rust MSVC, run `cargo run --locked --example launcher` to pre
 
 1. In a fresh portable folder check the centered empty state. Use **+** to add an ISO. Hover the filename and click it to open the picker. Cancel and verify its text size stays fixed. Rename the VM and verify that only its display name changes.
 2. Start the ISO and a different VHDX together. Check the active indicators and independent guest titles. Verify that another start of the same entry is unavailable. Close the launcher, verify it minimizes and restore it.
-3. Shut down both guests and save to different paths while editing a VM name. Check progress for base verification, writing and finalization on a large disk. Verify that each new node appears under the correct VM, then restart the launcher and restore both. Measure elapsed time on the same storage and disk workload before comparing versions.
+3. Shut down both guests and save to different paths while editing a VM name. On a large disk, verify that elapsed time keeps increasing, byte counts and percentages track each phase separately, and the bar animates during finalization. Verify that each new node appears under the correct VM, then restart the launcher and restore both. Measure elapsed time on the same storage and disk workload before comparing versions.
 
 ## Windows DVD boot key
 

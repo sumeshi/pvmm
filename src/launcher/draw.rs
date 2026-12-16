@@ -93,9 +93,13 @@ impl<'a> Surface<'a> {
             ui.buttons.clear();
             ui.graph = [0; 4];
             let mut view = Self { dc: back, w, h, ui };
-            match page {
-                Page::Launcher(db) => view.draw(db),
-                Page::Exit { guest_shutdown, .. } => view.exit_prompt(*guest_shutdown),
+            if let Some(job) = &view.ui.job {
+                view.disk_progress(job.started.elapsed());
+            } else {
+                match page {
+                    Page::Launcher(db) => view.draw(db),
+                    Page::Exit { guest_shutdown, .. } => view.exit_prompt(*guest_shutdown),
+                }
             }
             if let Some((_, [x, y, r, b])) =
                 view.ui.buttons.iter().find(|a| Some(a.0) == view.ui.focus)
@@ -225,58 +229,73 @@ impl<'a> Surface<'a> {
         self.panel(r, CONTROL_RADIUS, bg, line);
         self.text(r, s, sz, fg, true);
     }
+    fn disk_progress(&self, elapsed: std::time::Duration) {
+        let (stage, done, total) = *PROGRESS.lock().unwrap();
+        let (x, y) = ((self.w - 440) / 2, self.h / 2 - 50);
+        self.panel([0, 0, self.w, self.h], 0, BG, BG);
+        self.text([x, y, 350, 34], stage, 20, FG, false);
+        let secs = elapsed.as_secs();
+        self.text(
+            [x + 368, y, 72, 34],
+            &format!("{:02}:{:02}", secs / 60, secs % 60),
+            14,
+            SUB,
+            true,
+        );
+        self.panel([x, y + 49, 440, 6], 2, EDGE, EDGE);
+        if total == 0 {
+            // Flushing a file has no measurable byte count.
+            let phase = (elapsed.as_millis() % 2400) as i32;
+            let offset = (1200 - (phase - 1200).abs()) * 360 / 1200;
+            self.panel([x + offset, y + 49, 80, 6], 2, ACCENT, ACCENT);
+        } else {
+            let ratio = done.min(total) as f64 / total as f64;
+            let width = (440. * ratio) as i32;
+            if width > 0 {
+                self.panel([x, y + 49, width, 6], 2, ACCENT, ACCENT);
+            }
+            let mib = 1048576.;
+            self.text(
+                [x, y + 68, 350, 26],
+                &format!("{:.1} / {:.1} MiB", done as f64 / mib, total as f64 / mib),
+                14,
+                SUB,
+                false,
+            );
+            self.text(
+                [x + 368, y + 68, 72, 26],
+                &format!("{}%", (ratio * 100.) as u32),
+                15,
+                FG,
+                true,
+            );
+        }
+    }
     fn exit_prompt(&mut self, guest_shutdown: bool) {
         self.panel([0, 0, self.w, self.h], 0, BG, BG);
-        if self.ui.job.is_some() {
-            let (stage, done, total) = *PROGRESS.lock().unwrap();
-            self.text([28, 32, 440, 40], "Saving disk snapshot…", 22, FG, false);
-            let label = if let Some(total) = std::num::NonZeroU64::new(total) {
-                let total = total.get();
-                let percent = done.min(total) * 100 / total;
-                self.panel([28, 126, 430, 6], 3, EDGE, EDGE);
-                let width = (430 * done.min(total) / total) as i32;
-                if width > 0 {
-                    self.panel([28, 126, width, 6], 3, ACCENT, ACCENT);
-                }
-                format!("{stage}   ·   {percent}%")
-            } else {
-                stage.to_string()
-            };
-            self.text([28, 80, 440, 28], &label, 15, SUB, false);
-            return;
-        }
-        self.text([28, 21, 440, 36], "Save disk changes?", 22, FG, false);
-        let detail = if guest_shutdown {
-            "The guest has shut down. Only disk changes can be saved."
-        } else {
-            "The VM was stopped abruptly. Recent writes may be missing."
-        };
-        self.text([28, 62, 440, 26], detail, 15, SUB, false);
         self.text(
-            [28, 88, 440, 26],
-            "Restoring a snapshot starts the guest from a cold boot.",
-            15,
-            SUB,
+            [28, if guest_shutdown { 31 } else { 16 }, 440, 36],
+            "Save disk changes?",
+            22,
+            FG,
             false,
         );
-        self.button(Discard, [190, 138, 110, 38], "Discard", 15);
-        self.button(Save, [312, 138, 156, 38], "Save snapshot", 15);
+        if !guest_shutdown {
+            self.text(
+                [28, 54, 440, 26],
+                "Forced stop. Recent writes may be missing.",
+                15,
+                SUB,
+                false,
+            );
+        }
+        self.button(Discard, [190, 96, 110, 38], "Discard", 15);
+        self.button(Save, [312, 96, 156, 38], "Save snapshot", 15);
     }
 
     fn draw(&mut self, db: &Library) {
         let (w, h) = (self.w, self.h);
         self.panel([0, 0, w, h], 0, BG, BG);
-        if self.ui.job.is_some() {
-            self.text([0, h / 2 - 40, w, 38], "Writing disk image…", 22, FG, true);
-            self.text(
-                [0, h / 2, w, 34],
-                "Keep PVMM open until the operation finishes.",
-                15,
-                SUB,
-                true,
-            );
-            return;
-        }
         self.panel([0, 0, 236, h], 0, SIDE, EDGE);
         self.text([23, 22, 150, 34], "Virtual machines", 13, SUB, false);
         self.button(Image, [187, 26, 27, 27], "\u{e710}", -13);
@@ -387,17 +406,15 @@ impl<'a> Surface<'a> {
         self.button(Options, [w - 76, 46, 40, 40], "\u{e712}", -17);
         self.resources(m);
         self.snapshots(m, db.always_discard);
-        self.text(
-            [w - 470, h - 54, 434, 36],
-            if db.always_discard {
-                "Changes will be discarded automatically on exit"
-            } else {
-                "Choose whether to save disk changes when the session ends"
-            },
-            13,
-            SUB,
-            true,
-        );
+        if db.always_discard {
+            self.text(
+                [w - 185, h - 54, 150, 36],
+                "Auto-discard on exit",
+                13,
+                SUB,
+                true,
+            );
+        }
         if self.ui.boot_key {
             self.text(
                 [272, h - 54, 182, 36],
@@ -517,7 +534,8 @@ impl<'a> Surface<'a> {
     }
     fn snapshots(&mut self, m: &Machine, discard: bool) {
         let w = self.w;
-        let gh = self.h - 472;
+        let bottom = if discard || self.ui.boot_key { 64 } else { 36 };
+        let gh = self.h - 329 - 79 - bottom;
         let gw = w - 308;
         self.edge((276, 296), (291, 301), ACCENT);
         self.edge((276, 296), (291, 291), ACCENT);
@@ -534,9 +552,9 @@ impl<'a> Surface<'a> {
             self.text(
                 [272, y, gw, 28],
                 if discard {
-                    "Enable “Ask before discarding changes” in Settings to save snapshots."
+                    "Enable “Ask before discarding changes” in Settings."
                 } else {
-                    "Shut down the guest, then choose Save snapshot."
+                    "Shut down to save a snapshot."
                 },
                 14,
                 SUB,
@@ -697,7 +715,7 @@ impl<'a> Surface<'a> {
         let footer = 329 + gh;
         let label = m.title(self.ui.node);
         let description = if self.ui.node == 0 {
-            "Original read-only image"
+            "Read-only"
         } else {
             &m.snapshots[self.ui.node - 1].description
         };
