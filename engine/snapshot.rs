@@ -16,7 +16,7 @@ use std::{
 };
 use vm_resource::{ResolveResource, kind::DiskLayerHandleKind};
 
-const MAGIC: &[u8; 8] = b"CLAUSDS1";
+const MAGIC: &[u8; 8] = b"PVMMDS01";
 struct Disk {
     state: Arc<RwLock<RamState>>,
     size: u32,
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn sparse_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.claus");
+        let path = dir.path().join("test.pvmm");
         for size in [512, 4096] {
             let new = || Disk {
                 state: RamDiskLayer::new_with_sector_size(65536, size)

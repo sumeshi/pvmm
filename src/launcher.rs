@@ -1,33 +1,67 @@
-//! Single-window launcher. All handles and the message loop stay on the UI thread.
-use crate::Launch;
+//! Win32 launcher, separate from the guest display and VM worker.
+use crate::{
+    APP_NAME, Launch,
+    library::{self, COLORS, Library, Machine},
+};
 use std::{
     ffi::OsString,
     io,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::null_mut,
+    sync::OnceLock,
 };
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{Dwm::*, Gdi::*},
         System::{Console::FreeConsole, LibraryLoader::GetModuleHandleW},
         UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
     core::w,
 };
+mod draw;
+use draw::{Area, Surface};
 
+static PENDING: OnceLock<Launch> = OnceLock::new();
+fn history() -> io::Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA is unavailable"))?;
+    Ok(PathBuf::from(base).join(APP_NAME).join("launcher.json"))
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
 fn notice(text: &str, style: u32) {
-    let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-    // SAFETY: both strings are terminated and live for the modal call.
+    // SAFETY: buffers live for the call.
     unsafe {
-        MessageBoxW(null_mut(), wide.as_ptr(), w!("ClausVM"), style);
+        MessageBoxW(
+            null_mut(),
+            wide(text).as_ptr(),
+            wide(APP_NAME).as_ptr(),
+            style,
+        );
     }
 }
 pub fn error(text: &str) {
     notice(text, MB_ICONERROR);
 }
 pub fn saved(path: &Path) {
+    if let Some(vm) = PENDING.get() {
+        let result = history().and_then(|file| {
+            library::edit(&file, |db| {
+                db.record(vm, path.to_owned());
+                Ok(())
+            })
+        });
+        if let Err(e) = result {
+            error(&format!(
+                "保存しましたが、履歴を更新できませんでした。\n{}\n{e}",
+                path.display()
+            ));
+            return;
+        }
+    }
     notice(
         &format!("ディスクを保存しました。\n{}", path.display()),
         MB_ICONINFORMATION,
@@ -37,31 +71,31 @@ pub fn saved(path: &Path) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Image,
+    Select(usize),
+    Palette,
+    Color(usize),
     CpuDown,
     CpuUp,
     RamDown,
     RamUp,
     Network,
+    Start,
     Restore,
     Save,
-    Start,
+    CancelSave,
+    SelectNode(usize),
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    Options,
+    Settings,
+    SnapshotMenu,
+    Forget,
+    Detach,
+    BootKey,
+    Reset,
 }
 use Action::*;
-type Area = [i32; 4]; // x, y, width, height in logical pixels
-const WIDTH: i32 = 496;
-const HEIGHT: i32 = 560;
-const BUTTONS: [(Action, Area); 9] = [
-    (Image, [28, 78, 440, 112]),
-    (CpuDown, [116, 236, 34, 32]),
-    (CpuUp, [194, 236, 34, 32]),
-    (RamDown, [324, 236, 34, 32]),
-    (RamUp, [422, 236, 34, 32]),
-    (Network, [28, 282, 440, 48]),
-    (Restore, [28, 372, 440, 42]),
-    (Save, [28, 414, 440, 42]),
-    (Start, [28, 490, 440, 46]),
-];
-
 fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
     let mut buf = vec![0u16; 32768];
     let mut dialog = OPENFILENAMEW {
@@ -72,7 +106,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
         lpstrFilter: if action == Image {
             w!("OS イメージ\0*.iso;*.vhdx\0")
         } else {
-            w!("ClausVM ディスク\0*.claus\0")
+            w!("ディスク スナップショット\0*.pvmm\0")
         },
         lpstrTitle: match action {
             Image => w!("起動イメージ"),
@@ -85,7 +119,7 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
     // SAFETY: the dialog owns no pointers beyond this call. Buffer length is in WCHARs.
     unsafe {
         let result = if action == Save {
-            dialog.lpstrDefExt = w!("claus");
+            dialog.lpstrDefExt = w!("pvmm");
             dialog.Flags |= OFN_NOTESTFILECREATE;
             GetSaveFileNameW(&mut dialog)
         } else {
@@ -106,407 +140,370 @@ fn choose(hwnd: HWND, action: Action) -> Option<PathBuf> {
         && (path.exists()
             || !path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("claus")))
+                .is_some_and(|e| e.eq_ignore_ascii_case("pvmm")))
     {
-        error("保存先には未使用の .claus ファイル名を指定してください。");
+        error("保存先には未使用の .pvmm ファイル名を指定してください。");
         return None;
     }
     Some(path)
 }
 
-fn select_image(vm: &mut Launch, path: PathBuf) {
-    let old = std::mem::replace(&mut vm.image, path);
-    if vm.boot().is_err() || !vm.image.is_file() {
-        vm.image = old;
-        error("ISO または VHDX ファイルを選んでください。");
-    } else if !old.as_os_str().is_empty() && old != vm.image {
-        vm.restore = None;
-        vm.save = None;
-    }
+#[derive(Default)]
+struct Ui {
+    node: usize,
+    save: Option<PathBuf>,
+    network: bool,
+    boot_key: bool,
+    palette: bool,
+    top: usize,
+    rows: usize,
+    zoom: i32,
+    pan: (i32, i32),
+    graph: Area,
+    buttons: Vec<(Action, Area)>,
+    hot: Option<Action>,
+    focus: Option<Action>,
 }
-
-fn activate(hwnd: HWND, vm: &mut Launch, action: Action) -> bool {
-    match action {
-        Image => {
-            if let Some(path) = choose(hwnd, Image) {
-                select_image(vm, path);
-            }
-        }
-        CpuDown => vm.cpus = (vm.cpus - 1).max(1),
-        CpuUp => vm.cpus = (vm.cpus + 1).min(64),
-        RamDown => vm.memory = (vm.memory / 2).max(512),
-        RamUp => vm.memory = (vm.memory * 2).min(65536),
-        Network => vm.network = !vm.network,
-        Restore | Save => {
-            let field = if action == Save {
-                &mut vm.save
-            } else {
-                &mut vm.restore
-            };
-            if field.take().is_none() {
-                *field = choose(hwnd, action);
-            }
-        }
-        Start => return !vm.image.as_os_str().is_empty(),
-    }
-    false
+fn inside([x, y, w, h]: Area, (px, py): (i32, i32)) -> bool {
+    (x..x + w).contains(&px) && (y..y + h).contains(&py)
 }
-
-const INK: u32 = 0x172339;
-const MUTED: u32 = 0x59677e;
-const BLUE: u32 = 0x315beb;
-const WHITE: u32 = 0xffffff;
-const LINE: u32 = 0xdfe5ef;
-fn rgb(c: u32) -> u32 {
-    c.swap_bytes() >> 8
-}
-
-struct Canvas(HDC);
-impl Canvas {
-    fn panel(&self, [x, y, w, h]: Area, r: i32, fill: u32, line: u32) {
-        // SAFETY: restore both selected objects before freeing our GDI resources.
-        unsafe {
-            let brush = CreateSolidBrush(rgb(fill));
-            let pen = CreatePen(PS_SOLID, 1, rgb(line));
-            let b = SelectObject(self.0, brush);
-            let p = SelectObject(self.0, pen);
-            RoundRect(self.0, x, y, x + w, y + h, r * 2, r * 2);
-            SelectObject(self.0, p);
-            SelectObject(self.0, b);
-            DeleteObject(pen);
-            DeleteObject(brush);
-        }
+impl Ui {
+    fn hit(&self, p: (i32, i32)) -> Option<Action> {
+        self.buttons
+            .iter()
+            .rev()
+            .find(|(_, r)| inside(*r, p))
+            .map(|x| x.0)
     }
-
-    fn text(&self, [x, y, w, h]: Area, text: &str, size: i32, color: u32, center: bool) {
-        let mut wide: Vec<_> = text.encode_utf16().collect();
-        let mut rect = RECT {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
+    fn reset(&mut self, index: usize) {
+        let top = index
+            .saturating_sub(self.rows.max(1) - 1)
+            .max(self.top.min(index));
+        *self = Self {
+            top,
+            zoom: 100,
+            ..Default::default()
         };
-        // SAFETY: DrawText receives an explicit length and cannot extend the buffer.
-        unsafe {
-            let font = CreateFontW(
-                -size,
-                0,
-                0,
-                0,
-                if color == MUTED { 400 } else { 600 },
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                0,
-                0,
-                CLEARTYPE_QUALITY.into(),
-                0,
-                w!("Yu Gothic UI"),
-            );
-            let old = SelectObject(self.0, font);
-            SetTextColor(self.0, rgb(color));
-            SetBkMode(self.0, TRANSPARENT as i32);
-            DrawTextW(
-                self.0,
-                wide.as_mut_ptr(),
-                wide.len() as i32,
-                &mut rect,
-                DT_SINGLELINE
-                    | DT_VCENTER
-                    | DT_END_ELLIPSIS
-                    | DT_NOPREFIX
-                    | if center { DT_CENTER } else { 0 },
-            );
-            SelectObject(self.0, old);
-            DeleteObject(font);
-        }
     }
-
-    fn logo(&self) {
-        // Three offset planes, drawn back to front.
-        for (y, c) in [(41, 0xabc3ff), (35, 0x658cff), (29, BLUE)] {
-            let points =
-                [(28, y + 8), (45, y), (62, y + 8), (45, y + 16)].map(|(x, y)| POINT { x, y });
-            // SAFETY: the point array and brush live through Polygon.
-            unsafe {
-                let brush = CreateSolidBrush(rgb(c));
-                let old = SelectObject(self.0, brush);
-                let pen = SelectObject(self.0, GetStockObject(NULL_PEN));
-                Polygon(self.0, points.as_ptr(), 4);
-                SelectObject(self.0, pen);
-                SelectObject(self.0, old);
-                DeleteObject(brush);
-            }
+    fn add(&mut self, db: &mut Library, path: PathBuf) {
+        let ext = path.extension().unwrap_or_default();
+        if !path.is_file() {
+            error("ファイルが見つかりません。");
+            return;
         }
-    }
-
-    fn draw(&self, vm: &Launch, hot: Option<Action>, focus: Option<Action>) {
-        self.panel([0, 0, WIDTH, HEIGHT], 0, 0xf7f9fc, 0xf7f9fc);
-        self.logo();
-        self.text([74, 19, 200, 44], "ClausVM", 24, INK, false);
-        self.text([342, 26, 126, 30], "使い捨てセッション", 13, MUTED, true);
-        let ready = !vm.image.as_os_str().is_empty();
-        let hover = |a| hot == Some(a) || focus == Some(a);
-        let accent = |a| if hover(a) { BLUE } else { INK };
-        self.panel(
-            BUTTONS[0].1,
-            14,
-            if hover(Image) { 0xe2ebff } else { 0xecf2ff },
-            if hover(Image) { BLUE } else { 0xcbdafa },
-        );
-        let name = |p: &Path| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
-        self.text(
-            [48, 99, 400, 36],
-            &if ready {
-                name(&vm.image)
-            } else {
-                "＋  イメージを選択".into()
-            },
-            19,
-            BLUE,
-            true,
-        );
-        self.text(
-            [48, 136, 400, 26],
-            if ready {
-                "クリックして変更"
-            } else {
-                "ISO  または  VHDX  をここにドロップ"
-            },
-            13,
-            MUTED,
-            true,
-        );
-        self.text([28, 197, 220, 31], "リソース", 13, MUTED, false);
-        self.panel([28, 228, 440, 102], 12, WHITE, LINE);
-        self.text([44, 228, 66, 48], "CPU", 15, INK, false);
-        self.text([150, 228, 44, 48], &vm.cpus.to_string(), 16, INK, true);
-        self.text([263, 228, 60, 48], "メモリ", 15, INK, false);
-        let ram = if vm.memory == 512 {
-            "512 MB".into()
+        if ext.eq_ignore_ascii_case("pvmm") && !db.images.is_empty() {
+            let m = &mut db.images[db.current];
+            self.node = m.attach(path, 0);
+            self.pan = (0, 0);
+            self.zoom = 0;
+            self.save = None;
+        } else if ext.eq_ignore_ascii_case("iso") || ext.eq_ignore_ascii_case("vhdx") {
+            db.select(path);
+            self.reset(db.current);
         } else {
-            format!("{} GB", vm.memory / 1024)
-        };
-        self.text([358, 228, 64, 48], &ram, 14, INK, true);
-        for (action, area) in &BUTTONS[1..5] {
-            self.panel(
-                *area,
-                7,
-                if hover(*action) { 0xe5edff } else { 0xf3f6fb },
-                WHITE,
-            );
-            self.text(
-                *area,
-                if matches!(action, CpuUp | RamUp) {
-                    "+"
+            error("ISO または VHDX を選択してください。");
+        }
+    }
+    fn activate(&mut self, hwnd: HWND, db: &mut Library, a: Action) -> Option<Launch> {
+        if self.palette && !matches!(a, Color(_)) {
+            self.palette = false;
+            return None;
+        }
+        if a == Image || a == Restore {
+            if let Some(path) = choose(hwnd, a) {
+                self.add(db, path);
+            }
+            return None;
+        }
+        if let Select(i) = a {
+            if i < db.images.len() && db.current != i {
+                db.current = i;
+                self.reset(i);
+            }
+            return None;
+        }
+        let m = db.images.get_mut(db.current)?;
+        match a {
+            Options | Settings | SnapshotMenu => {
+                let items = match a {
+                    Options => vec![
+                        (Palette, "色を変更"),
+                        (Image, "イメージを開く…"),
+                        (Forget, "一覧から外す"),
+                    ],
+                    Settings => {
+                        let mut v = vec![(Reset, "CPU・メモリ・ネットワークを初期化")];
+                        if m.path
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("iso"))
+                        {
+                            v.push((
+                                BootKey,
+                                if self.boot_key {
+                                    "起動キーの自動送信をオフ"
+                                } else {
+                                    "起動時にスペースを送信（2秒後）"
+                                },
+                            ));
+                        }
+                        v
+                    }
+                    _ => {
+                        let mut v = vec![(Restore, "スナップショットを開く…")];
+                        if self.node != 0 {
+                            v.push((Detach, "履歴から外す"));
+                        }
+                        v
+                    }
+                };
+                if let Some(choice) = menu(hwnd, &items) {
+                    return self.activate(hwnd, db, choice);
+                }
+            }
+            Forget => {
+                db.images.remove(db.current);
+                db.current = db.current.min(db.images.len().saturating_sub(1));
+                self.reset(db.current);
+            }
+            Detach => {
+                m.forget(self.node);
+                self.node = 0;
+                self.save = None;
+                self.pan = (0, 0);
+            }
+            Palette => self.palette = true,
+            Color(i) => {
+                m.color = i;
+                self.palette = false;
+                self.focus = Some(Palette);
+            }
+            CpuDown => m.cpu = (m.cpu - 1).max(1),
+            CpuUp => m.cpu = (m.cpu + 1).min(64),
+            RamDown => m.ram = (m.ram / 2).max(512),
+            RamUp => m.ram = (m.ram * 2).min(65536),
+            Network => self.network = !self.network,
+            BootKey => self.boot_key = !self.boot_key,
+            Reset => {
+                m.cpu = 2;
+                m.ram = 4096;
+                self.network = false;
+                self.boot_key = false;
+            }
+            Save => {
+                if let Some(path) = choose(hwnd, Save) {
+                    self.save = Some(path);
+                }
+            }
+            CancelSave => self.save = None,
+            SelectNode(i) if i <= m.snapshots.len() => {
+                self.node = i;
+            }
+            ZoomIn | ZoomOut => {
+                self.zoom = (self.zoom.max(40) + if a == ZoomIn { 10 } else { -10 }).clamp(40, 160);
+            }
+            Fit => {
+                self.pan = (0, 0);
+                self.zoom = 0;
+            }
+            Start => {
+                let mut vm = m.launch(self.node, self.save.clone(), self.network);
+                if self.boot_key {
+                    vm.boot_key_ms = Some(2000);
+                }
+                if let Some(path) = std::iter::once(&vm.image)
+                    .chain(vm.restore.iter())
+                    .find(|p| !p.is_file())
+                {
+                    error(&format!("ファイルが見つかりません。\n{}", path.display()));
+                } else if vm.save.as_ref().is_some_and(|p| p.exists()) {
+                    error("保存先には未使用のファイル名を指定してください。");
                 } else {
-                    "−"
-                },
-                19,
-                accent(*action),
-                true,
-            );
-        }
-        self.panel([44, 279, 408, 2], 0, LINE, LINE);
-        self.text(
-            [44, 281, 200, 46],
-            "ネットワーク",
-            15,
-            accent(Network),
-            false,
-        );
-        self.text(
-            [335, 281, 66, 46],
-            if vm.network { "オン" } else { "オフ" },
-            13,
-            MUTED,
-            true,
-        );
-        self.panel(
-            [408, 293, 42, 23],
-            12,
-            if vm.network { BLUE } else { 0x8896ab },
-            WHITE,
-        );
-        self.panel(
-            [if vm.network { 430 } else { 411 }, 296, 17, 17],
-            9,
-            WHITE,
-            WHITE,
-        );
-        self.text(
-            [28, 337, 300, 31],
-            "ディスク スナップショット",
-            13,
-            MUTED,
-            false,
-        );
-        self.panel([28, 372, 440, 84], 12, WHITE, LINE);
-        self.panel([44, 413, 408, 2], 0, LINE, LINE);
-        for (action, y, label, path) in [
-            (Restore, 372, "復元元", &vm.restore),
-            (Save, 414, "電源オフ時に保存", &vm.save),
-        ] {
-            self.text([44, y, 160, 42], label, 14, accent(action), false);
-            if let Some(path) = path {
-                self.text([208, y, 204, 42], &name(path), 14, BLUE, false);
-                self.text([418, y, 34, 42], "×", 20, accent(action), true);
-            } else {
-                self.text([356, y, 100, 42], "選択   ›", 14, BLUE, true);
+                    return Some(vm);
+                }
             }
+            _ => {}
         }
-        self.text(
-            [28, 457, 440, 30],
-            if vm.save.is_some() {
-                "ゲスト内でシャットダウンすると保存します。× で閉じると破棄します。"
-            } else {
-                "終了するとセッション中の変更は破棄されます。"
-            },
-            12,
-            MUTED,
-            true,
-        );
-        let color = if !ready {
-            0xcbd5e6
-        } else if hover(Start) {
-            0x2147c9
-        } else {
-            BLUE
-        };
-        self.panel(BUTTONS[8].1, 11, color, color);
-        self.text(
-            BUTTONS[8].1,
-            if vm.restore.is_some() {
-                "復元して起動"
-            } else {
-                "起動する"
-            },
-            17,
-            if ready { WHITE } else { 0x495872 },
-            true,
-        );
-        if let Some((_, [x, y, w, h])) = BUTTONS.iter().find(|(a, _)| Some(*a) == focus) {
-            let rect = RECT {
-                left: x + 2,
-                top: y + 2,
-                right: x + w - 2,
-                bottom: y + h - 2,
-            };
-            // SAFETY: the rectangle is valid for this paint call.
-            unsafe {
-                DrawFocusRect(self.0, &rect);
-            }
+        None
+    }
+}
+
+fn menu(hwnd: HWND, items: &[(Action, &str)]) -> Option<Action> {
+    // SAFETY: USER32 copies the labels, the menu belongs to this thread.
+    unsafe {
+        let h = CreatePopupMenu();
+        if h.is_null() {
+            return None;
         }
+        for (i, (_, name)) in items.iter().enumerate() {
+            AppendMenuW(h, MF_STRING, i + 1, wide(name).as_ptr());
+        }
+        let mut p = POINT::default();
+        GetCursorPos(&mut p);
+        let result = TrackPopupMenu(
+            h,
+            TPM_RETURNCMD | TPM_NONOTIFY,
+            p.x,
+            p.y,
+            0,
+            hwnd,
+            null_mut(),
+        );
+        DestroyMenu(h);
+        items.get((result as usize).checked_sub(1)?).map(|x| x.0)
     }
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: user32 invokes this on the UI thread with a live window.
+    // SAFETY: user32 provides the matching structure for WM_GETMINMAXINFO.
     unsafe {
-        if msg == WM_CLOSE {
-            PostQuitMessage(0);
-            return 0;
+        match msg {
+            WM_CLOSE => {
+                PostQuitMessage(0);
+                0
+            }
+            WM_GETMINMAXINFO => {
+                (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 760, y: 530 };
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
         }
-        DefWindowProcW(hwnd, msg, w, l)
     }
 }
 
-fn hit(l: LPARAM) -> Option<Action> {
-    let px = l as i16 as i32;
-    let py = (l >> 16) as i16 as i32;
-    BUTTONS
-        .iter()
-        .find(|(_, [x, y, w, h])| (*x..x + w).contains(&px) && (*y..y + h).contains(&py))
-        .map(|v| v.0)
-}
-
-fn run(hwnd: HWND, vm: &mut Launch) -> io::Result<bool> {
-    let mut focus = None;
-    let mut hot = None;
+fn run(hwnd: HWND, db: &mut Library) -> io::Result<Option<Launch>> {
+    let mut ui = Ui::default();
+    ui.reset(db.current);
     let mut down = None;
+    let mut drag = None;
     let mut msg = MSG::default();
-    // SAFETY: the window, message queue and temporary paint resources belong
-    // to this thread. No Rust references are stored by the window procedure.
+    // SAFETY: the HWND and paint resources are owned by the current UI thread.
     unsafe {
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
                 -1 => return Err(io::Error::last_os_error()),
-                0 => return Ok(false),
+                0 => return Ok(None),
                 _ => {}
             }
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            let scale = (rect.right as f32 / 950.)
+                .min(rect.bottom as f32 / 642.)
+                .clamp(0.1, 1.);
+            let pos = |l: LPARAM| {
+                (
+                    (l as i16 as f32 / scale) as i32,
+                    ((l >> 16) as i16 as f32 / scale) as i32,
+                )
+            };
             let mut action = None;
             match msg.message {
                 WM_PAINT if msg.hwnd == hwnd => {
                     let mut paint = PAINTSTRUCT::default();
                     let dc = BeginPaint(hwnd, &mut paint);
-                    let back = CreateCompatibleDC(dc);
-                    let bitmap = CreateCompatibleBitmap(dc, WIDTH, HEIGHT);
-                    let old = SelectObject(back, bitmap);
-                    Canvas(back).draw(vm, hot, focus);
-                    BitBlt(dc, 0, 0, WIDTH, HEIGHT, back, 0, 0, SRCCOPY);
-                    SelectObject(back, old);
-                    DeleteObject(bitmap);
-                    DeleteDC(back);
+                    let result = Surface::render(dc, rect.right, rect.bottom, scale, db, &mut ui);
                     EndPaint(hwnd, &paint);
+                    result?;
                     continue;
                 }
                 WM_DROPFILES => {
                     let drop = msg.wParam as HDROP;
                     let mut buf = vec![0; 32768];
-                    let len = DragQueryFileW(drop, 0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    let mut files = Vec::new();
+                    for i in 0..DragQueryFileW(drop, u32::MAX, null_mut(), 0) {
+                        let n =
+                            DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                        if n > 0 && n < buf.len() {
+                            files.push(PathBuf::from(OsString::from_wide(&buf[..n])));
+                        }
+                    }
                     DragFinish(drop);
-                    if len > 0 && len < buf.len() {
-                        select_image(vm, OsString::from_wide(&buf[..len]).into());
+                    for path in files {
+                        ui.add(db, path);
                     }
                 }
                 WM_KEYDOWN => match msg.wParam as u16 {
-                    VK_ESCAPE => return Ok(false),
-                    VK_TAB => {
-                        let backwards = GetKeyState(VK_SHIFT as i32) < 0;
-                        let count = BUTTONS.len();
-                        let index = BUTTONS
-                            .iter()
-                            .position(|(a, _)| Some(*a) == focus)
-                            .unwrap_or(if backwards { 0 } else { count - 1 });
-                        focus = Some(
-                            BUTTONS[(index + if backwards { count - 1 } else { 1 }) % count].0,
-                        );
+                    VK_ESCAPE if ui.palette => {
+                        ui.palette = false;
+                        ui.focus = Some(Palette);
                     }
-                    VK_SPACE | VK_RETURN => {
-                        action = focus.or(Some(if vm.image.as_os_str().is_empty() {
-                            Image
-                        } else {
-                            Start
-                        }))
+                    VK_ESCAPE => return Ok(None),
+                    VK_TAB if !ui.buttons.is_empty() => {
+                        let backwards = GetKeyState(VK_SHIFT as i32) < 0;
+                        let mut choices = Vec::new();
+                        for (button, _) in &ui.buttons {
+                            if !choices.contains(button) {
+                                choices.push(*button);
+                            }
+                        }
+                        let n = choices.len();
+                        let i = choices
+                            .iter()
+                            .position(|v| Some(*v) == ui.focus)
+                            .unwrap_or(if backwards { 0 } else { n - 1 });
+                        ui.focus = Some(choices[(i + if backwards { n - 1 } else { 1 }) % n]);
+                    }
+                    VK_SPACE | VK_RETURN if msg.lParam & (1 << 30) == 0 => {
+                        action = ui
+                            .focus
+                            .filter(|a| ui.buttons.iter().any(|v| v.0 == *a))
+                            .or({
+                                if ui.palette {
+                                    None
+                                } else if db.images.is_empty() {
+                                    Some(Image)
+                                } else {
+                                    Some(Start)
+                                }
+                            });
                     }
                     _ => continue,
                 },
-                WM_MOUSEMOVE => {
-                    let next = hit(msg.lParam);
-                    SetCursor(LoadCursorW(
-                        null_mut(),
-                        if next.is_some() { IDC_HAND } else { IDC_ARROW },
-                    ));
-                    if next == hot {
-                        continue;
+                WM_MOUSEWHEEL => {
+                    let mut point = msg.pt;
+                    ScreenToClient(hwnd, &mut point);
+                    let up = (msg.wParam >> 16) as i16 > 0;
+                    if (point.x as f32) < 236. * scale {
+                        ui.top = if up {
+                            ui.top.saturating_sub(1)
+                        } else {
+                            (ui.top + 1).min(db.images.len().saturating_sub(ui.rows))
+                        };
+                    } else if !ui.palette {
+                        action = Some(if up { ZoomIn } else { ZoomOut });
                     }
-                    hot = next;
+                }
+                WM_MOUSEMOVE => {
+                    let p = pos(msg.lParam);
+                    let next = ui.hit(p);
+                    if let Some((x, y)) = drag {
+                        ui.pan = (p.0 - x, p.1 - y);
+                    } else {
+                        SetCursor(LoadCursorW(
+                            null_mut(),
+                            if next.is_some() { IDC_HAND } else { IDC_ARROW },
+                        ));
+                        if ui.hot == next {
+                            continue;
+                        }
+                    }
+                    ui.hot = next;
                 }
                 WM_LBUTTONDOWN => {
-                    focus = None;
-                    down = hit(msg.lParam);
+                    let p = pos(msg.lParam);
+                    ui.focus = None;
+                    down = ui.hit(p);
+                    if ui.palette && down.is_none() {
+                        ui.palette = false;
+                    } else if down.is_none() && inside(ui.graph, p) {
+                        drag = Some((p.0 - ui.pan.0, p.1 - ui.pan.1));
+                    }
                     SetCapture(hwnd);
                 }
                 WM_LBUTTONUP => {
                     ReleaseCapture();
-                    if down.take() == hit(msg.lParam) {
-                        action = hit(msg.lParam);
+                    drag = None;
+                    if down.take() == ui.hit(pos(msg.lParam)) {
+                        action = ui.hit(pos(msg.lParam));
                     }
                 }
                 _ => {
@@ -515,34 +512,29 @@ fn run(hwnd: HWND, vm: &mut Launch) -> io::Result<bool> {
                     continue;
                 }
             }
-            if let Some(a) = action
-                && activate(hwnd, vm, a)
-            {
-                return Ok(true);
+            if let Some(a) = action {
+                if let Some(vm) = ui.activate(hwnd, db, a) {
+                    return Ok(Some(vm));
+                }
+                if !matches!(
+                    a,
+                    CpuDown | CpuUp | RamDown | RamUp | Network | ZoomIn | ZoomOut
+                ) {
+                    ui.hot = None;
+                }
             }
             InvalidateRect(hwnd, null_mut(), 0);
         }
     }
 }
 
-pub fn show() -> io::Result<Option<Launch>> {
-    let mut vm = Launch {
-        image: PathBuf::new(),
-        cpus: 2,
-        memory: 4096,
-        network: false,
-        debug: false,
-        boot_key_ms: None,
-        restore: None,
-        save: None,
-    };
-    // SAFETY: no-argument mode has no CLI output. The class and procedure
-    // remain valid until process exit, the HWND is destroyed before VM launch.
+fn window(db: &mut Library) -> io::Result<Option<Launch>> {
+    // SAFETY: class and procedure remain valid until process exit.
     unsafe {
-        FreeConsole();
         let class = WNDCLASSW {
             hInstance: GetModuleHandleW(null_mut()),
-            lpszClassName: w!("ClausLauncher"),
+            lpszClassName: w!("PVMMWindow"),
+            style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(procedure),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             ..Default::default()
@@ -550,22 +542,23 @@ pub fn show() -> io::Result<Option<Launch>> {
         if RegisterClassW(&class) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let mut area = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
         let mut rect = RECT {
-            right: WIDTH,
-            bottom: HEIGHT,
+            right: 1152,
+            bottom: 744,
             ..Default::default()
         };
-        AdjustWindowRect(&mut rect, style, 0);
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+        AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, 0);
+        let width = (rect.right - rect.left).min((area.right - area.left - 32).max(760));
+        let height = (rect.bottom - rect.top).min((area.bottom - area.top - 32).max(530));
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class.lpszClassName,
-            w!("ClausVM"),
-            style | WS_VISIBLE,
-            (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
-            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            wide(APP_NAME).as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            area.left + ((area.right - area.left - width) / 2).max(0),
+            area.top + ((area.bottom - area.top - height) / 2).max(0),
             width,
             height,
             null_mut(),
@@ -576,9 +569,71 @@ pub fn show() -> io::Result<Option<Launch>> {
         if hwnd.is_null() {
             return Err(io::Error::last_os_error());
         }
+        for (attr, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32),
+            (DWMWA_CAPTION_COLOR, 0x1e1a19),
+        ] {
+            DwmSetWindowAttribute(hwnd, attr as u32, (&raw const value).cast(), 4);
+        }
+        ShowWindow(hwnd, SW_SHOW);
         InvalidateRect(hwnd, null_mut(), 0);
-        let result = run(hwnd, &mut vm);
+        let result = run(hwnd, db);
         DestroyWindow(hwnd);
-        Ok(result?.then_some(vm))
+        result
+    }
+}
+
+pub fn show() -> io::Result<Option<Launch>> {
+    // SAFETY: CLI invocations never enter the launcher.
+    unsafe {
+        FreeConsole();
+    }
+    let vm = library::edit(&history()?, window)?;
+    if let Some(launch) = &vm
+        && launch.save.is_some()
+    {
+        let _ = PENDING.set(launch.clone());
+    }
+    Ok(vm)
+}
+
+/// Used only by the standalone example. All changes stay in memory.
+pub fn preview() -> io::Result<()> {
+    let mut db = Library::default();
+    for image in ["Windows 11.vhdx", "Ubuntu 24.04.iso", "Alpine Linux.iso"] {
+        db.select(image.into());
+    }
+    db.current = 0;
+    let m = &mut db.images[0];
+    m.cpu = 4;
+    m.ram = 8192;
+    for (name, parent) in [
+        ("初期設定完了", 0),
+        ("開発環境", 1),
+        ("VS Code 導入後", 2),
+        ("検証環境", 1),
+    ] {
+        m.attach(format!("{name}.pvmm").into(), parent);
+    }
+    window(&mut db)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_images_resets_session_options() {
+        let mut ui = Ui::default();
+        assert!(!ui.network);
+        ui.network = true;
+        ui.boot_key = true;
+        ui.save = Some("session.pvmm".into());
+        ui.node = 1;
+        ui.reset(1);
+        assert!(!ui.network && !ui.boot_key);
+        assert!(ui.save.is_none());
+        assert_eq!(ui.node, 0);
     }
 }

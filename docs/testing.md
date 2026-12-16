@@ -68,7 +68,7 @@ Windows 11 Home と Pro の各 x64 ホストで実施する。OS ビルド、CPU
 4. Alpine は `lsblk` や `/proc/partitions`、WinPE は `diskpart` の `list disk` と `list volume` で対象を特定する。ISO では空の 32 GiB ディスクだけをゲスト内で初期化・フォーマットし、マウントする。起動 VHDX では既存の書き込み可能なテスト用ボリュームを使う。ホストや WinPE の X:、Alpine の RAM ルートに書かない。対象に目印のファイルを作り、読み戻しとフラッシュを行う。ゲスト再起動では目印が残ることを確認する。
 5. 通常終了は Alpine の `poweroff` または WinPE の `wpeutil shutdown`。強制終了はスクリプトの指示で Enter を押す。2回目の起動では目印がなく、ISO の作業ディスクは未初期化であることを確認する。ウィンドウを閉じ、VM プロセスが残らないこと、ベースの排他オープンが可能なことも確認する。スクリプトは終了コードと SHA-256 のみを検査する。異常終了時は書き込み中のプロセス強制終了でも再試験する。
 6. NIC 無効時に Alpine の `ip link` / `ip route`、WinPE の `ipconfig /all` で外部 NIC と外部ルートがなく、管理下の外部 HTTP サーバーへ接続できないことを確認する。同じ環境で `-Network` を付け、DHCP と同一宛先への接続が成功することを対照確認する。両方失敗なら通信遮断は未判定。
-7. `dumpbin /dependents target\portable-release\clausvm.exe` で依存 DLL を確認し、別のクリーンな PC で ZIP を展開して再試験する。開発ツール、QEMU、Docker、VirtualBox、Hyper-V 管理サービスがない環境で検証する。
+7. `dumpbin /dependents target\portable-release\pvmm.exe` で依存 DLL を確認し、別のクリーンな PC で ZIP を展開して再試験する。開発ツール、QEMU、Docker、VirtualBox、Hyper-V 管理サービスがない環境で検証する。
 
 ## WHP の初期化で停止する場合
 
@@ -84,18 +84,20 @@ Windows 10 Home 22H2 (19045.7943) で、旧版 93cab2e が `requested=0x27 suppo
 
 17da4d3 以降では `--debug` を付けて再実行する。確認箇所は次のとおり。
 
-- `clausvm build=` と `Windows OsVersion` でビルドとホストを識別する。OpenVMM 側のバージョン文字列はパッチが変わっても同じ場合がある。
+- `pvmm build=` と `Windows OsVersion` でビルドとホストを識別する。OpenVMM 側のバージョン文字列はパッチが変わっても同じ場合がある。
 - `WHv...=false` はその関数を取得できなかったという意味。未使用の機能も含むため、最後のエラーと併せて判断する。
 - 時計制御の Suspend / Resume が両方揃わなければ明示的な凍結を行わず、最初の仮想 CPU 実行での時計開始に任せる。通知ポートがない場合はソフトウェアのイベント配送を使う。
 - `WHvGetVirtualProcessorCpuidOutput` は上流の仮想 CPU 構成に必要。存在しない場合は起動を中止して関数名を報告する。ホストの CPU 情報で代用しない。
 - `fatal error` または `panic on` とその前後を確認する。最適化版ではバックトレースにアドレスだけのフレームが含まれる場合がある。プロセスの強制終了時は panic フックが走らない。
 
-手動確認には書き込み可能な空のフォルダで `clausvm.exe --debug missing.iso` を実行する。ファイル不在のエラーと終了コード 1、診断ファイル1件を確認する。続いて実在する ISO で再試行する。前者の検査だけではパーティション作成やゲスト起動の成功は分からない。
+手動確認には書き込み可能な空のフォルダで `pvmm.exe --debug missing.iso` を実行する。ファイル不在のエラーと終了コード 1、診断ファイル1件を確認する。続いて実在する ISO で再試行する。前者の検査だけではパーティション作成やゲスト起動の成功は分からない。
 
 ## GUI とディスク保存の実機確認（未実施）
 
-1. Windows 11 で EXE をダブルクリックする。表示倍率 100% と 150% で文字切れ、Tab 移動、ISO のドロップ、メモリと CPU の変更、ネットワーク初期オフ、キャンセルを確認する。Actions のウィンドウ開閉テストでは描画やゲスト起動は検証しない。
-2. Alpine ISO の SHA-256 を記録し、新しい保存先 A.claus を指定して起動。ゲストで `cat /proc/partitions` と `mount` を確認する。検証用の空の追加ディスクだけを対象に、上記のディスク試験と同様にマーカーを書いて同期し、`poweroff` する。Live OS のルートは保存対象外。
+Windows 11 と Rust MSVC 環境で `cargo run --locked --example launcher` を実行すると、OpenVMM をビルドせずにサンプルデータで画面を確認できる。ゲストは起動せず、履歴にも書き込まない。グラフで分岐の選択、ドラッグ、ホイールでの拡縮を試す。
+
+1. Windows 11 で配布版 EXE をダブルクリックする。2枚のイメージを開き、色の丸をクリックして別々の色に変更する。ネットワークをオンにしてからイメージを切り替え、オフに戻ることを確認する。再起動後も色と CPU・メモリが残り、ネットワークがオフであることを確認する。表示倍率 100% と 150% で文字切れ、Tab 移動、ISO のドロップ、メモリと CPU の変更、ネットワーク初期オフ、キャンセルを確認する。Actions のウィンドウ開閉テストでは描画やゲスト起動は検証しない。
+2. Alpine ISO の SHA-256 を記録し、新しい保存先 A.pvmm を指定して起動。ゲストで `cat /proc/partitions` と `mount` を確認する。検証用の空の追加ディスクだけを対象に、上記のディスク試験と同様にマーカーを書いて同期し、`poweroff` する。Live OS のルートは保存対象外。
 3. 同じ ISO と A を指定し、マーカーを確認。値を変えてゲスト画面を閉じ、A の SHA-256 が不変であることと、再度 A から起動すると元の値が読めることを確認する。
 4. A から復元して新しい保存先 B に別の値を保存する。A と B が独立し、復元指定なしでは両方の値が消えていることを確認する。別の ISO、破損した A のコピー、既存の保存先ではエラーになることも確認する。
 5. 単体のテスト用 VHDX でもゲストファイルの変更で繰り返し、各試験後にベースの SHA-256 を照合する。保存先を指定して強制終了した場合のファイル有無、保存中の強制終了時の一時ファイルも記録する。
@@ -115,11 +117,11 @@ Windows 10 Home 22H2 (19045.7943) で、旧版 93cab2e が `requested=0x27 suppo
 同じビルドの EXE と MSVM.fd を組み合わせ、同じ ISO で次のコマンドを試す。
 
 ```powershell
-.\clausvm.exe --debug --boot-key-ms 2000 ..\Windows11_Client_x64_en-us_26300_9457.iso
+.\pvmm.exe --debug --boot-key-ms 2000 ..\Windows11_Client_x64_en-us_26300_9457.iso
 ```
 
 - 初期設定の `seeding guest UEFI ConIn with VMBus keyboard` を確認する。従来の `Handles with gEfiVmbusProtocolGuid not found` は初期列挙のため引き続き出る可能性がある。
 - `guest UEFI ConIn write request` が出たら keyboard の真偽を確認する。false はその書き込み要求に既知のキーボードパスが含まれないことを示す。要求が成功したか、入力が読めたかは別途確認が必要。
 - Windows セットアップまで進んだら Tab でフォーカスが移動するか確認し、インストールせず終了する。次に自動送信を外して手入力でも試し、Alpine ISO のログインにも影響がないか確認する。
 
-Linux で `cargo test --locked -p firmware_uefi --features crypto/native,clausvm-console --lib` の48件が成功。実機での入力と起動は未検証。
+Linux で `cargo test --locked -p firmware_uefi --features crypto/native,pvmm-console --lib` の48件が成功。実機での入力と起動は未検証。

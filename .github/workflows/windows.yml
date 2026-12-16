@@ -44,28 +44,28 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $out = Join-Path $env:RUNNER_TEMP 'clausvm'
-          Expand-Archive target/clausvm-release.zip $out
-          foreach ($file in 'clausvm.exe', 'MSVM.fd', 'LICENSE', 'licenses/OpenVMM.txt', 'licenses/mu_msvm.txt') {
+          $out = Join-Path $env:RUNNER_TEMP 'pvmm'
+          Expand-Archive target/pvmm-release.zip $out
+          foreach ($file in 'pvmm.exe', 'MSVM.fd', 'LICENSE', 'licenses/OpenVMM.txt', 'licenses/mu_msvm.txt') {
             if (!(Test-Path -LiteralPath "$out/$file" -PathType Leaf)) { throw "Missing $file" }
           }
           Set-Location $out
-          ./clausvm.exe --help
-          Get-FileHash clausvm.exe, MSVM.fd | Format-List
+          ./pvmm.exe --help
+          Get-FileHash pvmm.exe, MSVM.fd | Format-List
 
       - name: Open and close the launcher without starting a guest
         shell: pwsh
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP 'clausvm/clausvm.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'pvmm/pvmm.exe'
           $app = Start-Process -FilePath $exe -PassThru -NoNewWindow
           try {
             for ($i = 0; $i -lt 100; $i++) {
               $app.Refresh()
               if ($app.HasExited) { throw "Launcher exited with $($app.ExitCode)" }
-              if ($app.MainWindowTitle -eq 'ClausVM') { break }
+              if ($app.MainWindowTitle -eq 'PVMM') { break }
               Start-Sleep -Milliseconds 100
             }
-            if ($app.MainWindowTitle -ne 'ClausVM') { throw 'Launcher did not appear' }
+            if ($app.MainWindowTitle -ne 'PVMM') { throw 'Launcher did not appear' }
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
               throw 'Launcher did not close cleanly'
             }
@@ -77,10 +77,10 @@ jobs:
         shell: pwsh
         run: |
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/log-test"
-          $exe = Join-Path $env:RUNNER_TEMP 'clausvm/clausvm.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'pvmm/pvmm.exe'
           $proc = Start-Process -FilePath $exe -ArgumentList '--debug','missing.iso' -WorkingDirectory $dir.FullName -Wait -PassThru -NoNewWindow
           if ($proc.ExitCode -ne 1) { throw "Unexpected exit code $($proc.ExitCode)" }
-          $logs = @(Get-ChildItem $dir.FullName -Filter 'clausvm-*.log')
+          $logs = @(Get-ChildItem $dir.FullName -Filter 'pvmm-*.log')
           if ($logs.Count -ne 1) { throw 'Expected a single diagnostic file' }
           $log = Get-Content -Raw $logs[0].FullName
           foreach ($marker in 'Windows OsVersion', 'WHvSuspendPartitionTime=', 'checking boot image', 'fatal error: not a file') {
@@ -90,7 +90,7 @@ jobs:
       - name: Upload portable ZIP
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: clausvm-windows-x64
-          path: ${{ runner.temp }}/clausvm/
+          name: pvmm-windows-x64
+          path: ${{ runner.temp }}/pvmm/
           if-no-files-found: error
           retention-days: 14

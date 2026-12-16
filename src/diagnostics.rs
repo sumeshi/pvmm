@@ -19,7 +19,7 @@ pub fn start() -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let path = std::env::current_dir()?.join(format!("clausvm-{stamp}-{}.log", std::process::id()));
+    let path = std::env::current_dir()?.join(format!("pvmm-{stamp}-{}.log", std::process::id()));
     let file = File::create_new(&path)?;
     LOG.set(file)
         .map_err(|_| io::Error::other("logging already started"))?;
@@ -35,7 +35,7 @@ pub fn start() -> io::Result<()> {
         previous(info);
     }));
     record(format_args!(
-        "clausvm build={} arch={} UTC-ms={stamp}",
+        "pvmm build={} arch={} UTC-ms={stamp}",
         option_env!("GITHUB_SHA").unwrap_or("local"),
         std::env::consts::ARCH
     ));

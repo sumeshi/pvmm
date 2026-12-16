@@ -27,9 +27,9 @@ try {
         New-Item -ItemType File "$engine/.patched" | Out-Null
     }
     git -C $engine apply --reverse --check $patch
-    New-Item -ItemType Directory -Force "$engine/clausvm" | Out-Null
-    Copy-Item Cargo.toml "$engine/clausvm/"
-    Copy-Item -Recurse -Force src "$engine/clausvm/"
+    New-Item -ItemType Directory -Force "$engine/pvmm" | Out-Null
+    Copy-Item Cargo.toml "$engine/pvmm/"
+    Copy-Item -Recurse -Force src "$engine/pvmm/"
     Copy-Item engine/player.rs "$engine/openvmm/openvmm_entry/src/"
     Copy-Item engine/snapshot.rs "$engine/vm/devices/storage/disklayer_ram/src/"
 

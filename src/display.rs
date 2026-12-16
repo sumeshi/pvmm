@@ -44,7 +44,7 @@ impl Window {
         unsafe {
             let class = WNDCLASSW {
                 hInstance: GetModuleHandleW(null_mut()),
-                lpszClassName: w!("ClausvmConsole"),
+                lpszClassName: w!("PVMMConsole"),
                 lpfnWndProc: Some(procedure),
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 ..Default::default()
@@ -52,10 +52,13 @@ impl Window {
             if RegisterClassW(&class) == 0 {
                 return Err(io::Error::last_os_error());
             }
+            let title: Vec<_> = format!("{}  •  Disposable VM\0", crate::APP_NAME)
+                .encode_utf16()
+                .collect();
             let hwnd = CreateWindowExW(
                 0,
                 class.lpszClassName,
-                w!("clausvm  •  Disposable VM"),
+                title.as_ptr(),
                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,

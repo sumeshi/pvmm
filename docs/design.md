@@ -22,7 +22,7 @@
 
 保存・復元を選んだ場合のみ、`SnapshotRamHandle` が同じ RAM 層を生成し、プロセス内の単一セッションに登録する。`engine/snapshot.rs` は prepare.ps1 が disklayer_ram に組み込む。ベースを Windows の読み取り共有で開いたまま SHA-256 を取得する。VHDX は単体のみを対象とし、親チェーンは検証しない。復元は新しい RAM 層に取り込む。Win32 ランチャーと CLI は同じ Launch を使う。
 
-`CLAUSDS1` 形式は 8 バイトの識別子、ベースの SHA-256、セクター長 (u32)、総セクター数・zero_after・記録数 (各 u64)、昇順のセクター番号 (u64) とデータの組、末尾にそれまでの SHA-256 を持つ。整数はリトルエンディアン。チェックサムは破損検出用で、改ざん防止や署名の機能はない。
+`PVMMDS01` 形式は 8 バイトの識別子、ベースの SHA-256、セクター長 (u32)、総セクター数・zero_after・記録数 (各 u64)、昇順のセクター番号 (u64) とデータの組、末尾にそれまでの SHA-256 を持つ。整数はリトルエンディアン。チェックサムは破損検出用で、改ざん防止や署名の機能はない。
 
 上流が PowerOff または Hibernate を終了コード 0 に変換したときだけ RAM 層を読み取りロックし、保存先と同じフォルダーの一時ファイルに書く。同期後に persist_noclobber で公開する。強制終了が書き込みと重なると未完成の一時ファイルが残り得る。保存失敗後にセッションを取り戻す機能はない。
 
@@ -42,6 +42,12 @@ OpenVMM は MIT、mu_msvm のルートは BSD-2-Clause-Patent。著作権表示�
 
 同梱の [mu_msvm v26.0.62](https://github.com/microsoft/mu_msvm/tree/v26.0.62/MsvmPkg) の DeviceBootManagerLib.c では、DeviceBootManagerBeforeConsole が VMBus 子デバイスの列挙に失敗すると、キーボードのパスを渡す前に戻る。DeviceBootManagerAfterConsole でも VMBus を接続するため、後から合成キーボードの通信が始まることはある。MU_BASECORE の ConPlatformDxe は ConIn に一致するデバイスをコンソール入力として登録する。通信確立だけではこの登録を確認できない。
 
-OpenVMM の firmware_uefi に clausvm-console feature を追加し、ClausVM の openvmm_resources から有効化する。空のゲスト NVRAM を初期化するときに、明示された ConIn がなければ合成キーボードのデバイスパスを1件設定する。ホスト UEFI や MSVM.fd、ISO は変更しない。起動キーの自動送信は引き続き明示指定時のみ。
+OpenVMM の firmware_uefi に pvmm-console feature を追加し、PVMM の openvmm_resources から有効化する。空のゲスト NVRAM を初期化するときに、明示された ConIn がなければ合成キーボードのデバイスパスを1件設定する。ホスト UEFI や MSVM.fd、ISO は変更しない。起動キーの自動送信は引き続き明示指定時のみ。
 
 パスの定義は MsvmPkg/VmbusDxe の VmbusRoot.c、VmbusP.h、VmbusChannel.c に合わせる。24 バイトの ACPI 拡張 HID ノード、52 バイトのベンダーノード、4 バイトの終端で構成する。GUID は OpenVMM の uefi_specs と hyperv_keyboard_protocol から取得する。ファームウェア更新時にはルートの HID・CID 文字列と長さを再照合すること。特に mu_msvm の変更 e00e132 以降はこの定義が異なる。
+
+## ランチャーの履歴
+
+Win32 と GDI で左のイメージ一覧、設定、分岐グラフを描画する。保存点の親は表示用の情報で、各差分は元イメージと組み合わせて単独で復元できる。履歴から親を外すと、子は一段上に接続する。新規の保存点はディスク保存が成功してから履歴に追加する。
+
+履歴はユーザー単位で、ランチャー表示中と保存完了時の更新中はロックする。別のランチャーが開いていて保存点を履歴に追加できない場合、保存済みファイルのパスを通知する。同じベースを選び「開く」で再登録できる。

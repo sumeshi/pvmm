@@ -3,14 +3,18 @@ use clap::Parser;
 use std::path::{Path, PathBuf};
 
 pub mod diagnostics;
+#[cfg(any(windows, test))]
+mod library;
+
+pub const APP_NAME: &str = "PVMM";
 #[cfg(windows)]
 pub mod display;
 #[cfg(windows)]
 pub mod launcher;
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(
-    name = "clausvm",
+    name = "pvmm",
     about = "Start one disposable UEFI guest. Close its window to discard changes. Run without arguments for the GUI."
 )]
 pub struct Launch {
@@ -19,7 +23,7 @@ pub struct Launch {
     /// Send one Space to the ISO guest this many milliseconds after resume (100-5000)
     #[arg(long, value_parser = clap::value_parser!(u32).range(100..=5000))]
     pub boot_key_ms: Option<u32>,
-    /// Load disk changes from a trusted .claus file
+    /// Load disk changes from a trusted .pvmm file
     #[arg(long)]
     pub restore: Option<PathBuf>,
     /// Write a new disk snapshot on guest shutdown
@@ -89,7 +93,7 @@ mod tests {
 
     #[test]
     fn defaults_are_isolated() {
-        let vm = Launch::try_parse_from(["clausvm", "test.VHDX"]).unwrap();
+        let vm = Launch::try_parse_from(["pvmm", "test.VHDX"]).unwrap();
         assert_eq!(vm.boot(), Ok(Boot::Overlay));
         assert!(!vm.network && !vm.debug);
         assert_eq!((vm.cpus, vm.memory), (2, 4096));
@@ -98,16 +102,9 @@ mod tests {
     #[test]
     fn path_is_data() {
         let path = r"C:\vm files\試験,ro;create=8G.iso";
-        let vm = Launch::try_parse_from([
-            "clausvm",
-            path,
-            "--network",
-            "--cpus",
-            "4",
-            "--memory",
-            "2048",
-        ])
-        .unwrap();
+        let vm =
+            Launch::try_parse_from(["pvmm", path, "--network", "--cpus", "4", "--memory", "2048"])
+                .unwrap();
         assert_eq!(vm.image, Path::new(path));
         assert_eq!(vm.boot(), Ok(Boot::Dvd));
         assert!(vm.network);
@@ -122,10 +119,10 @@ mod tests {
             ["--disk", "file:foo"],
             ["--memory", "64"],
         ] {
-            assert!(Launch::try_parse_from(["clausvm", "a.iso", option[0], option[1]]).is_err());
+            assert!(Launch::try_parse_from(["pvmm", "a.iso", option[0], option[1]]).is_err());
         }
         assert!(
-            Launch::try_parse_from(["clausvm", "a.raw"])
+            Launch::try_parse_from(["pvmm", "a.raw"])
                 .unwrap()
                 .boot()
                 .is_err()
@@ -134,23 +131,23 @@ mod tests {
 
     #[test]
     fn debug_is_independent_of_network() {
-        let vm = Launch::try_parse_from(["clausvm", "--debug", "a.iso"]).unwrap();
+        let vm = Launch::try_parse_from(["pvmm", "--debug", "a.iso"]).unwrap();
         assert!(vm.debug && !vm.network);
     }
 
     #[test]
     fn boot_key_is_opt_in_and_iso_only() {
         assert_eq!(
-            Launch::try_parse_from(["clausvm", "boot.iso"])
+            Launch::try_parse_from(["pvmm", "boot.iso"])
                 .unwrap()
                 .boot_key_ms,
             None
         );
         for ms in ["0", "99", "5001"] {
-            assert!(Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", ms]).is_err());
+            assert!(Launch::try_parse_from(["pvmm", "boot.iso", "--boot-key-ms", ms]).is_err());
         }
         let mut launch =
-            Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
+            Launch::try_parse_from(["pvmm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
         assert_eq!(launch.boot(), Ok(Boot::Dvd));
         assert_eq!(launch.boot_key_ms, Some(1500));
         launch.image = "base.vhdx".into();

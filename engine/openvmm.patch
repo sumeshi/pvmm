@@ -1,23 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 7d55c91..3baab01 100644
+index 7d55c91..8bfa8e2 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -839,6 +839,14 @@ version = "0.7.5"
- source = "registry+https://github.com/rust-lang/crates.io-index"
- checksum = "b94f61472cee1439c0b966b47e3aca9ae07e45d070759512cd390ea2bebc6675"
- 
-+[[package]]
-+name = "clausvm"
-+version = "0.1.0"
-+dependencies = [
-+ "clap",
-+ "windows-sys 0.61.0",
-+]
-+
- [[package]]
- name = "clipboard-win"
- version = "5.4.1"
-@@ -1871,7 +1879,9 @@ dependencies = [
+@@ -1871,7 +1871,9 @@ dependencies = [
   "pal_async",
   "parking_lot",
   "scsi_buffers",
@@ -27,7 +12,7 @@ index 7d55c91..3baab01 100644
   "test_with_tracing",
   "thiserror 2.0.16",
   "tracing",
-@@ -2277,6 +2287,7 @@ dependencies = [
+@@ -2277,6 +2279,7 @@ dependencies = [
   "guestmem",
   "guid",
   "hcl_compat_uefi_nvram_storage",
@@ -35,15 +20,7 @@ index 7d55c91..3baab01 100644
   "hyperv_uefi_custom_vars_json",
   "inspect",
   "jiff",
-@@ -6273,6 +6284,7 @@ dependencies = [
-  "chipset_resources",
-  "clap",
-  "clap_dyn_complete",
-+ "clausvm",
-  "console_relay",
-  "crossterm",
-  "crypto",
-@@ -6281,10 +6293,14 @@ dependencies = [
+@@ -6281,10 +6284,14 @@ dependencies = [
   "debug_worker_defs",
   "diag_client",
   "dirs",
@@ -58,7 +35,7 @@ index 7d55c91..3baab01 100644
   "firmware_uefi_resources",
   "floppy_resources",
   "framebuffer",
-@@ -6294,6 +6310,7 @@ dependencies = [
+@@ -6294,6 +6301,7 @@ dependencies = [
   "gdma_resources",
   "get_resources",
   "getrandom 0.4.2",
@@ -66,15 +43,17 @@ index 7d55c91..3baab01 100644
   "guid",
   "hyperv_ic_resources",
   "ide_resources",
-@@ -6321,6 +6338,7 @@ dependencies = [
+@@ -6320,7 +6328,9 @@ dependencies = [
+  "parking_lot",
   "pcie_remote_resources",
   "prost",
++ "pvmm",
   "rustyline",
 + "scsi_buffers",
   "scsidisk_resources",
   "serial_16550_resources",
   "serial_core",
-@@ -6344,6 +6362,7 @@ dependencies = [
+@@ -6344,6 +6354,7 @@ dependencies = [
   "unix_socket",
   "usb_config_resources",
   "vfio_assigned_device_resources",
@@ -82,7 +61,7 @@ index 7d55c91..3baab01 100644
   "video_core",
   "virt_whp",
   "virtio_resources",
-@@ -6365,6 +6384,7 @@ dependencies = [
+@@ -6365,6 +6376,7 @@ dependencies = [
   "whp",
   "win_etw_tracing",
   "windows-sys 0.61.0",
@@ -90,15 +69,33 @@ index 7d55c91..3baab01 100644
  ]
  
  [[package]]
+@@ -7447,6 +7459,17 @@ dependencies = [
+  "syn 2.0.106",
+ ]
+ 
++[[package]]
++name = "pvmm"
++version = "0.1.0"
++dependencies = [
++ "clap",
++ "serde",
++ "serde_json",
++ "tempfile",
++ "windows-sys 0.61.0",
++]
++
+ [[package]]
+ name = "quote"
+ version = "1.0.47"
 diff --git a/openvmm/openvmm_entry/Cargo.toml b/openvmm/openvmm_entry/Cargo.toml
-index 80c72f3..73e1b7a 100644
+index 80c72f3..2fd7c7b 100644
 --- a/openvmm/openvmm_entry/Cargo.toml
 +++ b/openvmm/openvmm_entry/Cargo.toml
 @@ -14,6 +14,7 @@ otel = ["dep:otel_tracing"]
  ttrpc = []
  
  [dependencies]
-+clausvm = { path = "../../clausvm" }
++pvmm = { path = "../../pvmm" }
  chipset_resources.workspace = true
  chipset_device_worker_defs.workspace = true
  crypto.workspace = true
@@ -132,7 +129,7 @@ index 80c72f3..73e1b7a 100644
  
  [lints]
 diff --git a/openvmm/openvmm_entry/src/cli_args.rs b/openvmm/openvmm_entry/src/cli_args.rs
-index 8cc7095..511f4da 100644
+index 8cc7095..b8b01f7 100644
 --- a/openvmm/openvmm_entry/src/cli_args.rs
 +++ b/openvmm/openvmm_entry/src/cli_args.rs
 @@ -39,7 +39,7 @@
@@ -140,7 +137,7 @@ index 8cc7095..511f4da 100644
  /// stack overflow in debug builds due to clap's deep stack usage.
  /// See <https://github.com/clap-rs/clap/issues/5134>.
 -pub(crate) fn parse_options() -> Options {
-+pub(crate) fn parse_options(launch: clausvm::Launch) -> anyhow::Result<Options> {
++pub(crate) fn parse_options(launch: pvmm::Launch) -> anyhow::Result<Options> {
      // In non-optimized builds, clap uses an embarrassing amount of stack space
      // to construct the `Command` instance for `Options`, more than the Windows
      // default of 1MB. This has been known since 2023:
@@ -172,7 +169,7 @@ index 8cc7095..511f4da 100644
      MemoryDiff(Box<DiskCliKind>),
      // sql:<path>[;create=<len>]
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..a788f8c 100644
+index e1c74f6..e2ac0dd 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -187,10 +184,10 @@ index e1c74f6..a788f8c 100644
      let exit_code = match do_main(&mut pidfile_guard) {
          Ok(code) => code,
          Err(err) => {
-+            clausvm::diagnostics::record(format_args!("fatal error: {err:#}"));
++            pvmm::diagnostics::record(format_args!("fatal error: {err:#}"));
 +            #[cfg(windows)]
 +            if std::env::args_os().len() == 1 {
-+                clausvm::launcher::error(&format!("{err:#}"));
++                pvmm::launcher::error(&format!("{err:#}"));
 +            }
              eprintln!("fatal error: {:?}", err);
              1
@@ -272,7 +269,7 @@ index e1c74f6..a788f8c 100644
  
 -    if !opt.paused {
 +    tracing::debug!("VM worker initialized");
-+    // ClausVM resumes after creating the display and its input queue.
++    // PVMM resumes after creating the display and its input queue.
 +    if !opt.paused && !(cfg!(windows) && opt.gfx) {
          vm_rpc.call(VmRpc::Resume, ()).await?;
      }
@@ -302,14 +299,14 @@ index e1c74f6..a788f8c 100644
      let repl_result = repl::run_repl(
          driver,
 diff --git a/openvmm/openvmm_entry/src/tracing_init.rs b/openvmm/openvmm_entry/src/tracing_init.rs
-index e667a1d..4e8f2a6 100644
+index e667a1d..e881f39 100644
 --- a/openvmm/openvmm_entry/src/tracing_init.rs
 +++ b/openvmm/openvmm_entry/src/tracing_init.rs
 @@ -62,6 +62,8 @@ fn env_bool(result: Result<String, std::env::VarError>) -> bool {
      let filter = if let Ok(filter) = legacy_openvmm_env("OPENVMM_LOG") {
          tracing_subscriber::EnvFilter::try_new(format!("{base},{filter}"))
              .context("invalid OPENVMM_LOG")?
-+    } else if clausvm::diagnostics::enabled() {
++    } else if pvmm::diagnostics::enabled() {
 +        tracing_subscriber::EnvFilter::try_new("info,openvmm_entry=debug,virt_whp=debug,uidevices::keyboard=debug")?
      } else {
          tracing_subscriber::EnvFilter::default()
@@ -319,8 +316,8 @@ index e667a1d..4e8f2a6 100644
  
      let is_terminal = std::io::stderr().is_terminal();
 -    let writer = if is_terminal {
-+    let writer = if clausvm::diagnostics::enabled() {
-+        BoxMakeWriter::new(|| clausvm::diagnostics::Writer)
++    let writer = if pvmm::diagnostics::enabled() {
++        BoxMakeWriter::new(|| pvmm::diagnostics::Writer)
 +    } else if is_terminal {
          // Convert LF to CRLF in logs since the output terminal may be in raw mode.
          BoxMakeWriter::new(|| tracing_helpers::formatter::CrlfWriter::new(std::io::stderr()))
@@ -348,7 +345,7 @@ index 2e862c9..371e817 100644
                  disk_vhdmp::VhdmpDisk::options()
                      .read_only(read_only)
 diff --git a/openvmm/openvmm_resources/Cargo.toml b/openvmm/openvmm_resources/Cargo.toml
-index 5f1f294..2479f2c 100644
+index 5f1f294..979673f 100644
 --- a/openvmm/openvmm_resources/Cargo.toml
 +++ b/openvmm/openvmm_resources/Cargo.toml
 @@ -51,7 +51,7 @@ disklayer_sqlite = { workspace = true, optional = true }
@@ -356,7 +353,7 @@ index 5f1f294..2479f2c 100644
  chipset_legacy.workspace = true
  chipset_resources.workspace = true
 -firmware_uefi.workspace = true
-+firmware_uefi = { workspace = true, features = ["clausvm-console"] }
++firmware_uefi = { workspace = true, features = ["pvmm-console"] }
  missing_dev.workspace = true
  guest_watchdog.workspace = true
  tpm_device = { workspace = true, optional = true, features = ["tpm"] }
@@ -390,14 +387,14 @@ index 787cabe..58e5ace 100644
  
  /// Closes stdout, replacing it with the null device.
 diff --git a/vm/devices/firmware/firmware_uefi/Cargo.toml b/vm/devices/firmware/firmware_uefi/Cargo.toml
-index 38fe68b..8e9e8ff 100644
+index 38fe68b..f4105c9 100644
 --- a/vm/devices/firmware/firmware_uefi/Cargo.toml
 +++ b/vm/devices/firmware/firmware_uefi/Cargo.toml
 @@ -7,10 +7,12 @@ edition.workspace = true
  rust-version.workspace = true
  
  [features]
-+clausvm-console = ["dep:hyperv_keyboard_protocol"]
++pvmm-console = ["dep:hyperv_keyboard_protocol"]
  # exposes private modules so that they can be fuzzed
  fuzzing = []
  
@@ -407,7 +404,7 @@ index 38fe68b..8e9e8ff 100644
  firmware_uefi_resources.workspace = true
  hcl_compat_uefi_nvram_storage = { workspace = true, features = ["inspect", "save_restore"] }
 diff --git a/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs b/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
-index d9afdf5..484e60c 100644
+index d9afdf5..e5d33ed 100644
 --- a/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
 +++ b/vm/devices/firmware/firmware_uefi/src/service/nvram/mod.rs
 @@ -59,6 +59,25 @@
@@ -417,7 +414,7 @@ index d9afdf5..484e60c 100644
 +// mu_msvm v26.0.62 MsvmPkg/VmbusDxe/{VmbusRoot,VmbusChannel}.c.
 +// DeviceBootManagerBeforeConsole can run before any VMBus child exists.
 +// Give BDS a path to connect even when it fails to discover the keyboard.
-+#[cfg(feature = "clausvm-console")]
++#[cfg(feature = "pvmm-console")]
 +fn keyboard_device_path() -> Vec<u8> {
 +    let mut path = Vec::with_capacity(80);
 +    // ACPI extended HID, numeric HID/UID/CID zero, HIDSTR, UIDSTR, CIDSTR.
@@ -440,7 +437,7 @@ index d9afdf5..484e60c 100644
              })?
          }
  
-+        #[cfg(feature = "clausvm-console")]
++        #[cfg(feature = "pvmm-console")]
 +        let final_vars = {
 +            let mut vars = final_vars;
 +            if !vars
@@ -467,9 +464,9 @@ index d9afdf5..484e60c 100644
          ));
      }
  
-+    #[cfg(feature = "clausvm-console")]
++    #[cfg(feature = "pvmm-console")]
 +    #[async_test]
-+    async fn clausvm_console_first_boot() {
++    async fn pvmm_console_first_boot() {
 +        let mut nvram = nvram_services(InMemoryNvram::new());
 +        nvram.inject_initial_vars(None, None).await.unwrap();
 +        let (attr, path) = nvram
@@ -494,9 +491,9 @@ index d9afdf5..484e60c 100644
 +        assert_eq!(&path[76..], &[0x7f, 0xff, 4, 0]);
 +    }
 +
-+    #[cfg(feature = "clausvm-console")]
++    #[cfg(feature = "pvmm-console")]
 +    #[async_test]
-+    async fn clausvm_console_preserves_explicit_path() {
++    async fn pvmm_console_preserves_explicit_path() {
 +        let mut nvram = nvram_services(InMemoryNvram::new());
 +        let mut vars = vars_with_name("ConIn");
 +        vars.non_signature_vars[0].1.guid = vars::EFI_GLOBAL_VARIABLE;
@@ -519,7 +516,7 @@ index d9afdf5..484e60c 100644
  
 +                // BDS removes paths it cannot connect. Log only whether the
 +                // keyboard node remains, never the contents of guest variables.
-+                #[cfg(feature = "clausvm-console")]
++                #[cfg(feature = "pvmm-console")]
 +                if command.vendor_guid == vars::EFI_GLOBAL_VARIABLE
 +                    && name.as_deref() == Some(b"C\0o\0n\0I\0n\0\0\0")
 +                {
@@ -536,7 +533,7 @@ index d9afdf5..484e60c 100644
                      .services
                      .uefi_set_variable(
 diff --git a/vm/devices/storage/disk_backend_resources/src/layer.rs b/vm/devices/storage/disk_backend_resources/src/layer.rs
-index eab80c6..5389cf4 100644
+index eab80c6..be3693c 100644
 --- a/vm/devices/storage/disk_backend_resources/src/layer.rs
 +++ b/vm/devices/storage/disk_backend_resources/src/layer.rs
 @@ -27,6 +27,14 @@ impl ResourceId<DiskLayerHandleKind> for RamDiskLayerHandle {
@@ -548,7 +545,7 @@ index eab80c6..5389cf4 100644
 +pub struct SnapshotRamHandle(pub Option<u64>);
 +
 +impl ResourceId<DiskLayerHandleKind> for SnapshotRamHandle {
-+    const ID: &'static str = "claus-ram";
++    const ID: &'static str = "pvmm-ram";
 +}
 +
  /// Handle for a disk layer backed by a full disk.

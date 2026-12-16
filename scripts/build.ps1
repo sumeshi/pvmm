@@ -36,7 +36,7 @@ try {
     Set-Location $engine
     cargo test --locked --target $target -p disklayer_ram --lib snapshot::tests
     cargo test --locked --target $target -p uidevices --lib keyboard::tests
-    cargo test --locked --target $target -p firmware_uefi --features crypto/native,clausvm-console --lib clausvm_console
+    cargo test --locked --target $target -p firmware_uefi --features crypto/native,pvmm-console --lib pvmm_console
     cargo test --locked --target $target -p openvmm_entry --features crypto/native --lib player::tests
     $flags = @('--locked', '--target', $target, '-p', 'openvmm', '--no-default-features', '--features', 'virt_whp,net_consomme')
     if ($Release) { $flags += '--release' }
@@ -49,12 +49,12 @@ try {
     }
     $out = "$work/portable-$buildProfile"
     New-Item -ItemType Directory -Force $out | Out-Null
-    Copy-Item "$work/engine/$target/$buildProfile/openvmm.exe" "$out/clausvm.exe"
+    Copy-Item "$work/engine/$target/$buildProfile/openvmm.exe" "$out/pvmm.exe"
     Copy-Item "$work/FV/MSVM.fd", "$root/LICENSE", "$root/README.md" $out
     Copy-Item -Recurse -Force "$root/licenses" $out
-    & "$out/clausvm.exe" --help
-    Compress-Archive -Force -Path "$out/clausvm.exe", "$out/MSVM.fd", "$out/LICENSE", "$out/README.md", "$out/licenses" -DestinationPath "$work/clausvm-$buildProfile.zip"
-    Write-Host "Built $out/clausvm.exe"
+    & "$out/pvmm.exe" --help
+    Compress-Archive -Force -Path "$out/pvmm.exe", "$out/MSVM.fd", "$out/LICENSE", "$out/README.md", "$out/licenses" -DestinationPath "$work/pvmm-$buildProfile.zip"
+    Write-Host "Built $out/pvmm.exe"
 } finally {
     $env:PROTOC = $oldProtoc
     $env:RUST_MIN_STACK = $oldStack

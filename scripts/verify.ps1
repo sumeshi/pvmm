@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Image,
-    [string]$Exe = "$PSScriptRoot/../target/portable-debug/clausvm.exe",
+    [string]$Exe = "$PSScriptRoot/../target/portable-debug/pvmm.exe",
     [switch]$ForceStop,
     [switch]$Network
 )

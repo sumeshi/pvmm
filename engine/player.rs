@@ -4,9 +4,9 @@ use crate::cli_args::{DiskCliKind, Options};
 use crate::vm_controller::{VmControllerEvent, VmControllerRpc};
 use anyhow::Context;
 use clap::Parser;
-use clausvm::{Boot, Launch};
+use pvmm::{Boot, Launch};
 #[cfg(windows)]
-use clausvm::{Input, display};
+use pvmm::{Input, display};
 #[cfg(windows)]
 use input_core::{InputData, KeyboardData, MouseData};
 use std::path::PathBuf;
@@ -14,15 +14,15 @@ use std::path::PathBuf;
 pub fn parse_launch() -> anyhow::Result<Launch> {
     #[cfg(windows)]
     if std::env::args_os().len() == 1 {
-        match clausvm::launcher::show()? {
+        match pvmm::launcher::show()? {
             Some(launch) => return Ok(launch),
             None => std::process::exit(0),
         }
     }
     let launch = Launch::parse();
     if launch.debug {
-        clausvm::diagnostics::start().context("create debug log in current directory")?;
-        clausvm::diagnostics::record(format_args!(
+        pvmm::diagnostics::start().context("create debug log in current directory")?;
+        pvmm::diagnostics::record(format_args!(
             "cpus={} memory_mib={} network={} boot={:?}",
             launch.cpus,
             launch.memory,
@@ -32,13 +32,13 @@ pub fn parse_launch() -> anyhow::Result<Launch> {
         #[cfg(windows)]
         {
             use whp::is_supported as api;
-            clausvm::diagnostics::record(format_args!(
+            pvmm::diagnostics::record(format_args!(
                 "Windows {:?}",
                 windows_version::OsVersion::current()
             ));
             macro_rules! probe {
                 ($($name:ident),+) => {
-                    $(clausvm::diagnostics::record(format_args!("{}={}", stringify!($name), api::$name()));)+
+                    $(pvmm::diagnostics::record(format_args!("{}={}", stringify!($name), api::$name()));)+
                 }
             }
             probe!(
@@ -65,7 +65,7 @@ pub fn parse_launch() -> anyhow::Result<Launch> {
 
 pub fn options(mut launch: Launch) -> anyhow::Result<Options> {
     launch.image = std::path::absolute(&launch.image)?;
-    let firmware = clausvm::firmware(&std::env::current_exe()?);
+    let firmware = pvmm::firmware(&std::env::current_exe()?);
     anyhow::ensure!(firmware.is_file(), "missing {}", firmware.display());
     anyhow::ensure!(
         launch.image.is_file(),
@@ -92,7 +92,7 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
     // Reuse OpenVMM defaults and validation. Never forward raw guest paths or
     // user options through its disk specification / command line grammar.
     let mut opt = Options::try_parse_from([
-        "clausvm",
+        "pvmm",
         "--hypervisor",
         "whp",
         "--uefi",
@@ -247,7 +247,7 @@ pub async fn play(
                     {
                         tracing::info!(path = %path.display(), "saved disk snapshot");
                         if std::env::args_os().len() == 1 {
-                            clausvm::launcher::saved(path);
+                            pvmm::launcher::saved(path);
                         }
                     }
                 }
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn iso_key_delay_reaches_player_options() {
         let launch =
-            Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
+            Launch::try_parse_from(["pvmm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
         let opt = configure(launch, "MSVM.fd".into()).unwrap();
         assert_eq!(opt.boot_key_ms, Some(1500));
         assert!(opt.gfx && !opt.paused);
@@ -287,7 +287,7 @@ mod tests {
     fn disposable_devices() {
         for name in ["base.VHDX", "install.iso"] {
             let opt = configure(
-                Launch::try_parse_from(["clausvm", name]).unwrap(),
+                Launch::try_parse_from(["pvmm", name]).unwrap(),
                 "MSVM.fd".into(),
             )
             .unwrap();
@@ -444,17 +444,17 @@ mod tests {
         use vmcore::vm_task::{SingleDriverBackend, VmTaskDriverSource};
 
         // Each guest owns the process-wide session until it exits.
-        let Some(dir) = std::env::var_os("CLAUSVM_TEST_SESSION_DIR") else {
+        let Some(dir) = std::env::var_os("PVMM_TEST_SESSION_DIR") else {
             let tmp = tempfile::tempdir().unwrap();
             let iso = tmp.path().join("image.iso");
-            let saved = tmp.path().join("disk.claus");
+            let saved = tmp.path().join("disk.pvmm");
             std::fs::write(&iso, b"test image").unwrap();
             let mut original = None;
             for phase in ["save", "restore", "restore"] {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "player::tests::iso_snapshot_sessions"])
-                    .env("CLAUSVM_TEST_SESSION_DIR", tmp.path())
-                    .env("CLAUSVM_TEST_PHASE", phase)
+                    .env("PVMM_TEST_SESSION_DIR", tmp.path())
+                    .env("PVMM_TEST_PHASE", phase)
                     .status()
                     .unwrap();
                 assert!(status.success());
@@ -465,9 +465,9 @@ mod tests {
             return;
         };
         let dir = PathBuf::from(dir);
-        let save = std::env::var("CLAUSVM_TEST_PHASE").unwrap() == "save";
-        let path = dir.join("disk.claus");
-        let mut launch = Launch::try_parse_from(["clausvm", "image.iso"]).unwrap();
+        let save = std::env::var("PVMM_TEST_PHASE").unwrap() == "save";
+        let path = dir.join("disk.pvmm");
+        let mut launch = Launch::try_parse_from(["pvmm", "image.iso"]).unwrap();
         launch.image = dir.join("image.iso");
         launch.save = save.then(|| path.clone());
         launch.restore = (!save).then(|| path.clone());
