@@ -1,0 +1,26 @@
+// Generated version values come from scripts/prepare.ps1.
+1 VERSIONINFO
+FILEVERSION @NUMERIC@
+PRODUCTVERSION @NUMERIC@
+FILEOS 0x10004
+FILETYPE 0x1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "CompanyName", "sumeshi"
+            VALUE "FileDescription", "Portable Virtual Machine Monitor"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "pvmm.exe"
+            VALUE "LegalCopyright", "PVMM (C) 2026 S.Nakano. OpenVMM (C) Microsoft Corporation."
+            VALUE "OriginalFilename", "pvmm.exe"
+            VALUE "ProductName", "PVMM"
+            VALUE "ProductVersion", "@VERSION@"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x0409, 0x04B0
+    }
+}

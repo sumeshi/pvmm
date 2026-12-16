@@ -227,6 +227,11 @@ pub fn run(
                     }
                     COMMAND if msg.wParam == ASK_ONCE && crate::launcher::discard_on_exit() => {
                         crate::launcher::prompt_once();
+                        let title: Vec<_> = crate::launcher::guest_title()
+                            .encode_utf16()
+                            .chain([0])
+                            .collect();
+                        SetWindowTextW(window.0, title.as_ptr());
                         EnableMenuItem(GetSystemMenu(window.0, 0), ASK_ONCE as u32, MF_GRAYED);
                         continue;
                     }

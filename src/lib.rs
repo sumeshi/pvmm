@@ -21,6 +21,11 @@ pub struct Launch {
     /// Ask whether to keep disk changes when the GUI session ends.
     #[arg(long = "gui-session", hide = true, conflicts_with = "save")]
     pub ask_on_exit: bool,
+    #[arg(long, hide = true, requires = "ask_on_exit")]
+    pub auto_discard: bool,
+    /// Enable a temporary TPM 2.0 and Windows Secure Boot. TPM keys are lost on exit.
+    #[arg(long)]
+    pub windows11: bool,
     /// Local boot image (.iso or .vhdx)
     pub image: PathBuf,
     /// Send one Space to the ISO guest this many milliseconds after resume (100-5000)
@@ -61,6 +66,12 @@ impl Launch {
             "--memory".into(),
             self.memory.to_string().into(),
         ];
+        if self.auto_discard {
+            args.push("--auto-discard".into());
+        }
+        if self.windows11 {
+            args.push("--windows11".into());
+        }
         if self.network {
             args.push("--network".into());
         }
@@ -118,8 +129,9 @@ mod tests {
 
     #[test]
     fn launcher_session_preserves_arguments() {
-        let vm = Launch::try_parse_from([
+        let mut vm = Launch::try_parse_from([
             "pvmm",
+            "--windows11",
             "--boot-key-ms",
             "1500",
             "--network",
@@ -132,9 +144,16 @@ mod tests {
             "C:/Images/live, test.iso",
         ])
         .unwrap();
+        vm.auto_discard = true;
         let next = Launch::try_parse_from(std::iter::once("pvmm".into()).chain(vm.session_args()))
             .unwrap();
-        assert!(next.ask_on_exit && next.network && next.save.is_none());
+        assert!(
+            next.windows11
+                && next.auto_discard
+                && next.ask_on_exit
+                && next.network
+                && next.save.is_none()
+        );
         assert_eq!(
             (next.cpus, next.memory, next.boot_key_ms),
             (4, 8192, Some(1500))

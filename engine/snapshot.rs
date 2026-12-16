@@ -17,6 +17,27 @@ use std::{
 use vm_resource::{ResolveResource, kind::DiskLayerHandleKind};
 
 const MAGIC: &[u8; 8] = b"PVMMDS01";
+/// Capacity of a fresh ISO session scratch disk.
+pub const ISO_DISK_BYTES: u64 = 64 << 30;
+
+/// Older ISO sessions used a 32 GiB scratch disk. Only select between known
+/// geometries here. Records::open verifies the entire file before applying data.
+pub fn iso_disk_bytes(restore: Option<&Path>) -> anyhow::Result<u64> {
+    let Some(path) = restore else {
+        return Ok(ISO_DISK_BYTES);
+    };
+    let mut header = [0u8; 52];
+    open_pinned(path)?.read_exact(&mut header)?;
+    ensure!(&header[..8] == MAGIC, "unknown snapshot format");
+    let size = u32::from_le_bytes(header[40..44].try_into().unwrap());
+    let count = u64::from_le_bytes(header[44..52].try_into().unwrap());
+    ensure!(
+        size == 512 && (count == 1 << 26 || count == 1 << 27),
+        "unsupported ISO disk geometry"
+    );
+    Ok(count * 512)
+}
+
 struct Disk {
     state: Arc<RwLock<RamState>>,
     size: u32,
@@ -328,7 +349,12 @@ impl LayerAttach for SnapshotLayer {
         lower: Option<disk_layered::DiskLayerMetadata>,
     ) -> anyhow::Result<RamDiskLayer> {
         let session = SESSION.get().context("missing snapshot session")?;
-        let layer = self.0.attach(lower).await?;
+        let layer = if lower.is_none() {
+            self.0.with_len(iso_disk_bytes(session.restore.as_deref())?)
+        } else {
+            self.0
+        };
+        let layer = layer.attach(lower).await?;
         let disk = Disk {
             state: layer.state.clone(),
             size: layer.sector_size,
@@ -394,6 +420,28 @@ mod tests {
                 }
             }
             assert_eq!(records.read_run(&mut buf, limit).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn legacy_iso_geometry() {
+        assert_eq!(iso_disk_bytes(None).unwrap(), 64 << 30);
+        let tmp = tempfile::tempdir().unwrap();
+        for gib in [32u64, 64, 128] {
+            let path = tmp.path().join(format!("{gib}.pvmm"));
+            let disk = Disk {
+                state: RamDiskLayer::new_with_sector_size(gib << 30, 512)
+                    .unwrap()
+                    .state,
+                size: 512,
+            };
+            disk.write(&path, [1; 32], quiet).unwrap();
+            let bytes = iso_disk_bytes(Some(&path));
+            if gib == 128 {
+                assert!(bytes.is_err());
+            } else {
+                assert_eq!(bytes.unwrap(), gib << 30);
+            }
         }
     }
 

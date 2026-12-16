@@ -65,7 +65,7 @@ Repeat on physical Windows 11 Home and Pro x64 hosts. Record OS build, CPU, Hype
    ```
 
 3. Boot to a shell. Press a key during “Press any key” if prompted. Test typing, arrows, modifiers, window switching, clicks, dragging and scrolling. Use a graphical application such as Notepad in WinPE to verify mouse input. A text-only Alpine session cannot confirm it. Check the guest CPU count and available memory with `--cpus 4 --memory 8192`.
-4. Identify the disk using `lsblk` or `/proc/partitions` in Alpine, or `list disk` and `list volume` in WinPE's `diskpart`. For ISO boots, initialize, format and mount only the blank 32 GiB guest disk. For VHDX boots, use an existing writable test volume. Avoid the host, WinPE's X: drive and Alpine's RAM root. Write a marker, read it back and flush writes. Verify that it survives a guest reboot.
+4. Identify the disk using `lsblk` or `/proc/partitions` in Alpine, or `list disk` and `list volume` in WinPE's `diskpart`. For ISO boots, initialize, format and mount only the blank 64 GiB guest disk. For VHDX boots, use an existing writable test volume. Avoid the host, WinPE's X: drive and Alpine's RAM root. Write a marker, read it back and flush writes. Verify that it survives a guest reboot.
 5. Shut down with `poweroff` in Alpine or `wpeutil shutdown` in WinPE. For forced termination press Enter when prompted by the script. On the second launch, verify the marker is gone and the ISO scratch disk is uninitialized. Close the window, check that the process exited and confirm the base opens exclusively. The script checks only exit codes and SHA-256. Repeat forced termination during active writes.
 6. With networking off, inspect `ip link` and `ip route` in Alpine or `ipconfig /all` in WinPE. Verify there is no external adapter or route and that a controlled external HTTP server is unreachable. Repeat with `-Network` and confirm DHCP and access to the same server. If both fail, the isolation result is inconclusive.
 7. Inspect DLLs with `dumpbin /dependents target\portable-release\pvmm.exe`. Extract the ZIP and repeat on a clean PC without developer tools, QEMU, Docker, VirtualBox or Hyper-V management services.
@@ -103,6 +103,13 @@ On Windows 11 with Rust MSVC, run `cargo run --locked --example launcher` to pre
 5. Start from A again. Change the marker, flush writes and shut down. Save as B. Verify the graph shows B under A and both restore independently. Verify a fresh base shows neither value. Check rejection of a mismatched ISO and a corrupt copy of A.
 6. Repeat with a standalone VHDX. Test **Save snapshot** after Alt+F4 and **Discard** after guest shutdown. For the abrupt stop, record filesystem consistency separately. Test save failure with a destination that cannot accept the entire file, then retry to a writable destination. Verify that only successful saves appear in history.
 7. Compare the base SHA-256 after each test. Kill the PVMM process during a guest write and during a save. Check for incomplete temporary files. Verify CLI sessions never prompt and that a window close skips CLI `--save`.
+
+### Release regression checks
+
+1. Open the extracted EXE in Explorer and from PowerShell, including from a folder with spaces. Start two VMs. If startup fails, record the executable path and both Windows launch errors if shown. Test the same ISO using `pvmm.exe --debug image.iso` to distinguish process launch from WHP initialization.
+2. Start with automatic discard enabled, change the global setting and verify that the running guest still shows auto-discard. Choose **Ask on exit for this session**, check that the indicator clears and shut down to save. Repeat in the opposite direction. A running guest must never silently adopt a new discard setting.
+3. Verify the properties of pvmm.exe, open both packaged README links and check licenses/ThirdParty.txt. Verify that a prerelease tag yields the matching product version.
+4. With Windows 11 mode enabled, use official installation media to check Windows Setup, the 64 GiB target, Secure Boot and TPM 2.0. Keep device encryption disabled or record recovery keys externally. Check a cold boot from a saved disk. Restore and export an older 32 GiB ISO snapshot and confirm its geometry is unchanged.
 
 ### Launcher and concurrent sessions
 

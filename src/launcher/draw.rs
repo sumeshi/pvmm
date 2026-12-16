@@ -405,8 +405,8 @@ impl<'a> Surface<'a> {
         }
         self.button(Options, [w - 76, 46, 40, 40], "\u{e712}", -17);
         self.resources(m);
-        self.snapshots(m, db.always_discard);
-        if db.always_discard {
+        self.snapshots(m, db.always_discard && !active);
+        if db.always_discard && !active {
             self.text(
                 [w - 185, h - 54, 150, 36],
                 "Auto-discard on exit",
@@ -548,6 +548,10 @@ impl<'a> Surface<'a> {
         if m.snapshots.is_empty() {
             let y = 329 + (gh + 79) / 2;
             self.panel([272, 329, gw, gh + 79], PANEL_RADIUS, CARD, EDGE);
+            if self.ui.active(&m.path) {
+                self.text([272, y - 15, gw, 30], "No snapshots yet", 16, FG, true);
+                return;
+            }
             self.text([272, y - 32, gw, 30], "No snapshots yet", 16, FG, true);
             self.text(
                 [272, y, gw, 28],

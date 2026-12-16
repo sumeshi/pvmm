@@ -43,7 +43,7 @@ fn export_disk(launch: &Launch, dest: &std::path::Path) -> anyhow::Result<()> {
         crate::DefaultPool::run_with(async |driver| -> anyhow::Result<()> {
             if iso {
                 let mut params = vhdx::CreateParams {
-                    disk_size: 32 << 30,
+                    disk_size: disklayer_ram::snapshot::iso_disk_bytes(launch.restore.as_deref())?,
                     ..Default::default()
                 };
                 vhdx::create(&file, &mut params).await?;
@@ -186,6 +186,15 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
         &format!("{}M", launch.memory),
     ])?;
     opt.uefi.as_mut().context("UEFI required")?.firmware = Some(firmware);
+    if launch.windows11 {
+        anyhow::ensure!(
+            launch.cpus >= 2 && launch.memory >= 4096,
+            "Windows 11 mode requires at least 2 CPUs and 4096 MiB"
+        );
+        opt.tpm = Some(crate::cli_args::TpmVersionCli::V185);
+        opt.secure_boot = true;
+        opt.secure_boot_template = Some(crate::cli_args::SecureBootTemplateCli::Windows);
+    }
     opt.processors = launch.cpus;
     opt.boot_key_ms = launch.boot_key_ms;
     opt.nic = launch.network;
@@ -200,10 +209,12 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
             let mut dvd: crate::cli_args::DiskCli = "mem:1G,dvd,on=scsi0".parse()?;
             dvd.kind = file;
             opt.disk.push(dvd);
-            let mut disk: crate::cli_args::DiskCli = "mem:32G,on=scsi0".parse()?;
-            if snapshot {
-                disk.kind = DiskCliKind::SnapshotRam(None);
-            }
+            let mut disk: crate::cli_args::DiskCli = "mem:1G,on=scsi0".parse()?;
+            disk.kind = if snapshot {
+                DiskCliKind::SnapshotRam(None)
+            } else {
+                DiskCliKind::Memory(disklayer_ram::snapshot::ISO_DISK_BYTES)
+            };
             opt.disk.push(disk);
         }
         Boot::Overlay => {
@@ -407,6 +418,24 @@ mod tests {
     }
 
     #[test]
+    fn windows11_is_opt_in() {
+        let mut vm = Launch::try_parse_from(["pvmm", "image.iso"]).unwrap();
+        let plain = configure(vm.clone(), "MSVM.fd".into()).unwrap();
+        assert!(plain.tpm.is_none() && !plain.secure_boot);
+        assert!(matches!(plain.disk[1].kind,DiskCliKind::Memory(len) if len==64<<30));
+        vm.windows11 = true;
+        let opt = configure(vm.clone(), "MSVM.fd".into()).unwrap();
+        opt.validate_vm_options().unwrap();
+        assert!(opt.secure_boot && opt.tpm == Some(crate::cli_args::TpmVersionCli::V185));
+        assert!(matches!(
+            opt.secure_boot_template,
+            Some(crate::cli_args::SecureBootTemplateCli::Windows)
+        ));
+        vm.cpus = 1;
+        assert!(configure(vm, "MSVM.fd".into()).is_err());
+    }
+
+    #[test]
     fn launcher_can_save_without_a_preselected_path() {
         for name in ["base.VHDX", "install.iso"] {
             let mut launch = Launch::try_parse_from(["pvmm", name]).unwrap();
@@ -443,6 +472,8 @@ mod tests {
                         boot_key_ms: None,
                         save: None,
                         ask_on_exit: false,
+                        auto_discard: false,
+                        windows11: false,
                         restore: None,
                         network,
                     },
@@ -508,6 +539,8 @@ mod tests {
                         boot_key_ms: None,
                         save: None,
                         ask_on_exit: false,
+                        auto_discard: false,
+                        windows11: false,
                         restore: None,
                         network: false,
                     },
@@ -568,7 +601,7 @@ mod tests {
                 .read_only()
                 .await
                 .unwrap();
-            assert_eq!(disk.disk_size(), 32 << 30);
+            assert_eq!(disk.disk_size(), 64 << 30);
             assert!(!disk.has_parent());
             let mut ranges = vec![];
             let _guard = disk.resolve_read(42 * 512, 512, &mut ranges).await.unwrap();

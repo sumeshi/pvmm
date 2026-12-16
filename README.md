@@ -17,17 +17,23 @@ Use trusted images only. Guests need x64 UEFI and Hyper-V synthetic devices. Iso
 
 The launcher stays open. You can start different VMs together, one session per entry. Each guest uses host RAM for both memory and disk changes. Click the colored circle to change its color or choose **… → Rename VM** beside Start to change its display name.
 
+### Windows 11 guests (experimental)
+
+**Settings → Enable Windows 11 mode** or `--windows11` enables Windows Secure Boot and a virtual TPM 2.0. Use at least 2 vCPUs and 4 GiB of RAM. Windows Setup and hardware compatibility still need testing.
+
+**TPM keys are lost on exit.** Disable guest device encryption before saving a snapshot or keep a BitLocker recovery key outside the VM. A disk snapshot cannot restore TPM secrets.
+
 ## Reuse a setup
 
 Install your tools on the guest disk. Shut down, choose **Save snapshot** and pick a new `.pvmm` file. The first save checks the entire original image, which can take time. Snapshots are unencrypted.
 
-- **ISO** sessions save the attached 32 GiB working disk. The ISO stays read-only. Files stored only in a live system’s RAM disappear.
+- **ISO** sessions save the attached working disk (64 GiB for new sessions, 32 GiB for older snapshots). The ISO stays read-only. Files stored only in a live system’s RAM disappear.
 - **VHDX** sessions save changes relative to the read-only original.
 - **Restore** by selecting a snapshot and clicking **Start**. The guest cold boots. Keep the original image. Select **Original ISO** or **Original VHDX** to start fresh.
 
 Use **Snapshots → …** to open a saved file, set the default, edit details, export a VHDX or clone a VM. **Remove from history** keeps the file. **Delete snapshot file** deletes it permanently.
 
-**Settings → Always discard on exit** skips the prompt for future sessions. Right-click a guest title bar for **Ask on exit for this session**, **Eject ISO** or **Send Ctrl+Alt+Del**.
+**Settings → Always discard on exit** skips the prompt for future sessions. The guest title bar shows whether auto-discard applies to that session. Right-click a guest title bar for **Ask on exit for this session**, **Eject ISO** or **Send Ctrl+Alt+Del**.
 
 The launcher stores settings and history in `launcher.json` beside the EXE. Files inside the portable folder use relative paths. Move the folder as a unit. Files elsewhere must stay at their original paths.
 
@@ -46,8 +52,8 @@ For a Windows DVD stuck at “Press any key”, try **Settings → Send Space 2 
 
 ## Build
 
-Use a short checkout path, Git, PowerShell 7.3+, Rust 1.97+ (x64 MSVC), Visual Studio 2022 Desktop development with C++ (v143) and Windows 11 SDK 10.0.26100+. In x64 Developer PowerShell, run `pwsh -File .\scripts\build.ps1 -Release` to create `target/pvmm-release.zip`. Preview the launcher alone with `cargo run --locked --example launcher`.
+Use a short checkout path, Git, PowerShell 7.3+, Rust 1.97+ (x64 MSVC), Visual Studio 2022 Desktop development with C++ (v143) and Windows 11 SDK 10.0.26100+. The TPM build also needs CMake, Strawberry Perl and LLVM (`llvm-nm`, `llvm-objcopy`) on PATH. In x64 Developer PowerShell, run `pwsh -File .\scripts\build.ps1 -Release` to create `target/pvmm-release.zip`. Preview the launcher alone with `cargo run --locked --example launcher`.
 
 Pushing a tag such as `v0.1.0` publishes a GitHub Release with the tested ZIP and its SHA-256 checksum. Tags such as `v0.1.0-rc.1` create prereleases. Branch pushes and manual builds do not publish releases.
 
-[Design and dependencies](docs/design.md) · [Tests and troubleshooting](docs/testing.md)
+[Design and dependencies](https://github.com/sumeshi/pvmm/blob/main/docs/design.md) · [Tests and troubleshooting](https://github.com/sumeshi/pvmm/blob/main/docs/testing.md)

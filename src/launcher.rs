@@ -38,14 +38,18 @@ pub fn init_session(launch: &Launch) -> io::Result<()> {
     if let Some(m) = db.images.iter().find(|m| m.path == launch.image) {
         let _ = TITLE.set(m.label());
     }
-    DISCARD.store(db.always_discard, std::sync::atomic::Ordering::Relaxed);
+    DISCARD.store(launch.auto_discard, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 pub(crate) fn guest_title() -> String {
     format!(
         "{}  •  {}",
         TITLE.get().map_or("Disposable VM", String::as_str),
-        APP_NAME
+        if discard_on_exit() {
+            "PVMM • Auto-discard on exit"
+        } else {
+            APP_NAME
+        }
     )
 }
 type ExportDisk = fn(&Launch, &Path) -> Result<(), String>;
@@ -146,6 +150,7 @@ enum Action {
     EditDetails,
     DeleteSnapshot,
     ToggleDiscard,
+    Windows11,
     CloneVm,
     CloneIso,
     Export,
@@ -243,6 +248,40 @@ struct Ui {
 fn inside([x, y, w, h]: Area, (px, py): (i32, i32)) -> bool {
     (x..x + w).contains(&px) && (y..y + h).contains(&py)
 }
+// FreeConsole can leave unusable standard handles. A GUI guest needs none of them.
+fn spawn_session(exe: &Path, args: &[OsString]) -> io::Result<std::process::Child> {
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+    let start = |flags| {
+        Command::new(exe)
+            .args(args)
+            .current_dir(
+                exe.parent()
+                    .ok_or_else(|| io::Error::other("Missing executable directory"))?,
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+    };
+    match start(CREATE_NO_WINDOW) {
+        Err(e) if e.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32) => start(DETACHED_PROCESS)
+            .map_err(|retry| {
+                io::Error::other(format!(
+                    "{}\nHidden launch: {e}\nDetached launch: {retry}",
+                    exe.display()
+                ))
+            }),
+        other => {
+            other.map_err(|e| io::Error::other(format!("{}\nHidden launch: {e}", exe.display())))
+        }
+    }
+}
+
 impl Ui {
     fn session(&self, path: &Path) -> Option<&Launch> {
         self.children
@@ -254,14 +293,10 @@ impl Ui {
         self.session(path).is_some()
     }
     fn spawn(&mut self, vm: Launch) -> io::Result<()> {
-        use std::os::windows::process::CommandExt;
         if EXPORT.get().is_none() || self.active(&vm.image) {
             return Ok(());
         }
-        let child = std::process::Command::new(std::env::current_exe()?)
-            .args(vm.session_args())
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn()?;
+        let child = spawn_session(&std::env::current_exe()?, &vm.session_args())?;
         self.children.push((vm, child));
         self.network = false;
         self.boot_key = false;
@@ -386,6 +421,14 @@ impl Ui {
                             },
                         )];
                         if !self.active(&m.path) {
+                            v.push((
+                                Windows11,
+                                if m.windows11 {
+                                    "Disable Windows 11 mode"
+                                } else {
+                                    "Enable Windows 11 mode…"
+                                },
+                            ));
                             v.push((Reset, "Reset session settings"));
                             if m.path
                                 .extension()
@@ -438,6 +481,18 @@ impl Ui {
                     )
                 {
                     db.always_discard = !db.always_discard;
+                }
+            }
+            Windows11 => {
+                if m.windows11 {
+                    m.windows11 = false;
+                } else if confirm(
+                    hwnd,
+                    "Enable Windows Secure Boot and a temporary TPM?\n\nTPM keys are lost on exit. Disable device encryption in the guest or keep a recovery key.",
+                ) {
+                    m.windows11 = true;
+                    m.cpu = m.cpu.max(2);
+                    m.ram = m.ram.max(4096);
                 }
             }
             SetDefault => m.default_node = self.node,
@@ -519,13 +574,14 @@ impl Ui {
                 self.palette = false;
                 self.focus = Some(Palette);
             }
-            CpuDown => m.cpu = (m.cpu - 1).max(1),
+            CpuDown => m.cpu = (m.cpu - 1).max(if m.windows11 { 2 } else { 1 }),
             CpuUp => m.cpu = (m.cpu + 1).min(64),
-            RamDown => m.ram = (m.ram / 2).max(512),
+            RamDown => m.ram = (m.ram / 2).max(if m.windows11 { 4096 } else { 512 }),
             RamUp => m.ram = (m.ram * 2).min(65536),
             Network => self.network = !self.network,
             BootKey => self.boot_key = !self.boot_key,
             Reset => {
+                m.windows11 = false;
                 m.cpu = 2;
                 m.ram = 4096;
                 self.network = false;
@@ -543,6 +599,7 @@ impl Ui {
             }
             Start if !self.active(&m.path) => {
                 let mut vm = m.launch(self.node, self.network);
+                vm.auto_discard = db.always_discard;
                 if self.boot_key {
                     vm.boot_key_ms = Some(2000);
                 }
@@ -693,11 +750,13 @@ fn run(hwnd: HWND, mut page: Page<'_>) -> io::Result<()> {
                         Ok(Ok((CloneVm, path))) => {
                             if let Page::Launcher(db) = &mut page {
                                 let source = &db.images[db.current];
-                                let (cpu, ram) = (source.cpu, source.ram);
+                                let (cpu, ram, windows11) =
+                                    (source.cpu, source.ram, source.windows11);
                                 db.select(path);
                                 let copy = &mut db.images[db.current];
                                 copy.cpu = cpu;
                                 copy.ram = ram;
+                                copy.windows11 = windows11;
                                 ui.reset(db);
                             }
                         }
@@ -1034,6 +1093,32 @@ pub fn preview() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_launcher_starts_child() {
+        let exe = std::env::current_exe().unwrap();
+        if std::env::var_os("PVMM_TEST_DETACHED").is_some() {
+            unsafe {
+                FreeConsole();
+            }
+            assert!(
+                spawn_session(&exe, &["--list".into()])
+                    .unwrap()
+                    .wait()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        assert!(
+            std::process::Command::new(exe)
+                .args(["--exact", "launcher::tests::detached_launcher_starts_child"])
+                .env("PVMM_TEST_DETACHED", "1")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
 
     #[test]
     fn switching_images_resets_session_options() {

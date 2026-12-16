@@ -38,7 +38,18 @@ try {
     cargo test --locked --target $target -p uidevices --lib keyboard::tests
     cargo test --locked --target $target -p firmware_uefi --features crypto/native,pvmm-console --lib pvmm_console
     cargo test --locked --target $target -p openvmm_entry --features crypto/native --lib player::tests
-    $flags = @('--locked', '--target', $target, '-p', 'openvmm', '--no-default-features', '--features', 'virt_whp,net_consomme')
+    $flags = @('--locked', '--target', $target, '-p', 'openvmm', '--no-default-features', '--features', 'virt_whp,net_consomme,tpm')
+    # Check the dependency set actually selected by the release feature flags.
+    $notices = Get-Content -Raw "$root/licenses/ThirdParty.txt"
+    $packages = cargo tree @flags --edges normal --prefix none --format '{p}'
+    foreach ($package in ($packages | Sort-Object -Unique)) {
+        if ($package -match '^([^ ]+) v([^ ]+)(?: \(proc-macro\))?(?: \(\*\))?$' -or
+            $package -match '^([^ ]+) v([^ ]+) \(https://') {
+            if (!$notices.Contains("$($Matches[1]) $($Matches[2]) (")) {
+                throw "Missing license entry for $package"
+            }
+        }
+    }
     if ($Release) { $flags += '--release' }
     cargo build @flags
 
@@ -50,6 +61,13 @@ try {
     $out = "$work/portable-$buildProfile"
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item "$work/engine/$target/$buildProfile/openvmm.exe" "$out/pvmm.exe"
+    $info = (Get-Item "$out/pvmm.exe").VersionInfo
+    if ($info.ProductName -cne 'PVMM' -or $info.OriginalFilename -cne 'pvmm.exe' -or $info.CompanyName -cne 'sumeshi') {
+        throw 'Wrong PVMM executable metadata'
+    }
+    if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$($info.ProductVersion)" -cne $env:GITHUB_REF_NAME) {
+        throw 'Product version does not match the release tag'
+    }
     Copy-Item "$work/FV/MSVM.fd", "$root/LICENSE", "$root/README.md" $out
     Copy-Item -Recurse -Force "$root/licenses" $out
     & "$out/pvmm.exe" --help

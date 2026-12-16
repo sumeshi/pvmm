@@ -169,7 +169,7 @@ index 8cc7095..b8b01f7 100644
      MemoryDiff(Box<DiskCliKind>),
      // sql:<path>[;create=<len>]
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..3da0362 100644
+index e1c74f6..ef1b5d3 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -224,7 +224,7 @@ index e1c74f6..3da0362 100644
          match disk_cli {
 +            DiskCliKind::SnapshotRam(base) => {
 +                layers.push(layer(disk_backend_resources::layer::SnapshotRamHandle(
-+                    base.is_none().then_some(32u64 << 30),
++                    base.is_none().then_some(disklayer_ram::snapshot::ISO_DISK_BYTES),
 +                )));
 +                if let Some(base) = base {
 +                    disk_open_inner(base, true, layers).await?;

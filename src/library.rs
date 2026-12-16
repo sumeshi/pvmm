@@ -28,6 +28,8 @@ pub(crate) struct Machine {
     pub color: usize,
     pub cpu: u32,
     pub ram: u32,
+    #[serde(default)]
+    pub windows11: bool,
     pub snapshots: Vec<Snapshot>,
     #[serde(default)]
     pub default_node: usize,
@@ -126,6 +128,8 @@ impl Machine {
             restore: (node != 0).then(|| self.disk(node).to_owned()),
             save: None,
             ask_on_exit: true,
+            windows11: self.windows11,
+            auto_discard: false,
         }
     }
     // First child continues a row. Extra children start below the entire
@@ -171,6 +175,7 @@ impl Library {
                     color: self.images.len() % COLORS.len(),
                     cpu: 2,
                     ram: 4096,
+                    windows11: false,
                     snapshots: vec![],
                     default_node: 0,
                 });

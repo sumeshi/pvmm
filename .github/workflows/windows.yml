@@ -41,6 +41,8 @@ jobs:
           git config --global core.longpaths true
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
           $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+          $env:PATH = "C:\Program Files\LLVM\bin;C:\Strawberry\perl\bin;$env:PATH"
+          Get-Command cmake, perl, llvm-nm, llvm-objcopy
           rustc -V
           ./scripts/build.ps1 -Release
 
@@ -50,7 +52,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $out = Join-Path $env:RUNNER_TEMP 'pvmm'
           Expand-Archive target/pvmm-release.zip $out
-          foreach ($file in 'pvmm.exe', 'MSVM.fd', 'LICENSE', 'licenses/OpenVMM.txt', 'licenses/mu_msvm.txt') {
+          foreach ($file in 'pvmm.exe', 'MSVM.fd', 'LICENSE', 'licenses/OpenVMM.txt', 'licenses/mu_msvm.txt', 'licenses/ThirdParty.txt') {
             if (!(Test-Path -LiteralPath "$out/$file" -PathType Leaf)) { throw "Missing $file" }
           }
           Set-Location $out
