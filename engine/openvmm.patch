@@ -197,3 +197,110 @@ index 2e862c9..371e817 100644
              windows => Resource::new(disk_vhdmp::OpenVhdmpDiskConfig(
                  disk_vhdmp::VhdmpDisk::options()
                      .read_only(read_only)
+diff --git a/vmm_core/virt_whp/src/lib.rs b/vmm_core/virt_whp/src/lib.rs
+index 62ec908..642b2e2 100644
+--- a/vmm_core/virt_whp/src/lib.rs
++++ b/vmm_core/virt_whp/src/lib.rs
+@@ -900,7 +900,21 @@ fn new_partition<'a>(
+         }
+ 
+         let user_mode_apic = self.user_mode_apic;
+-        let offload_enlightenments = self.offload_enlightenments;
++        use whp::abi::WHV_EXTENDED_VM_EXITS as Exits;
++        let supported = whp::capabilities::extended_vm_exits().for_op("query extended vm exits")?;
++        let offload_exits = Exits::UnknownSynicConnection | Exits::RetargetUnknownVpciDevice;
++        // Keep the APIC, CPUID and SynIC paths consistent: use OpenVMM's
++        // no_enlightenments mode if WHP cannot service both offload exits.
++        let offload_enlightenments = self.offload_enlightenments
++            && (!cfg!(guest_arch = "x86_64")
++                || config.hv_config.is_none()
++                || supported.is_set(offload_exits));
++        if self.offload_enlightenments && !offload_enlightenments {
++            tracing::warn!(
++                "WHP exits {:#x}: using software enlightenments",
++                supported.0
++            );
++        }
+         let nested_virt = config.nested_virt;
+ 
+         // Nested virt is x86-only.
+@@ -932,6 +946,7 @@ fn new_partition<'a>(
+ 
+         let vtl0 = VtlPartition::new(
+             &config,
++            supported,
+             Vtl::Vtl0,
+             user_mode_apic,
+             offload_enlightenments,
+@@ -944,6 +959,7 @@ fn new_partition<'a>(
+         {
+             Some(VtlPartition::new(
+                 &config,
++                supported,
+                 Vtl::Vtl2,
+                 user_mode_apic,
+                 offload_enlightenments,
+@@ -1457,6 +1473,7 @@ fn new(vmtime: VmTimeSource) -> Self {
+ impl VtlPartition {
+     fn new(
+         config: &ProtoPartitionConfig<'_>,
++        supported: whp::abi::WHV_EXTENDED_VM_EXITS,
+         vtl: Vtl,
+         user_mode_apic: bool,
+         offload_enlightenments: bool,
+@@ -1597,15 +1614,6 @@ fn new(
+                 .for_op("set gic parameters")?;
+         }
+ 
+-        // Request GPA access fault exits here because WHP tries to handle these
+-        // for ROM regions, resulting in an extra syscall and C++ exception for
+-        // each such exit. We know locally whether memory is supposed to be
+-        // mapped writable, so we can avoid this.
+-        // TODO-aarch64
+-        if cfg!(guest_arch = "x86_64") {
+-            extended_exits |= whp::abi::WHV_EXTENDED_VM_EXITS::GpaAccessFaultExit;
+-        }
+-
+         let mut with_overlays = false;
+         if let Some(hv_config) = &config.hv_config {
+             // The HV rejects the generic hypercall intercept on nested
+@@ -1730,9 +1738,36 @@ fn new(
+             }
+         }
+ 
+-        whp_config
+-            .set_property(whp::PartitionProperty::ExtendedVmExits(extended_exits))
+-            .for_op("set extended vm exits")?;
++        // GPA fault exits only optimize ROM access. Older Windows builds
++        // reject the whole property if this bit is not supported.
++        let gpa = whp::abi::WHV_EXTENDED_VM_EXITS::GpaAccessFaultExit;
++        let mut requested = extended_exits;
++        if cfg!(guest_arch = "x86_64") && supported.is_set(gpa) {
++            requested |= gpa;
++        }
++        tracing::info!(
++            "WHP exits: requested={:#x} supported={:#x}",
++            requested.0,
++            supported.0
++        );
++        let mut set_exits = |exits| {
++            whp_config
++                .set_property(whp::PartitionProperty::ExtendedVmExits(exits))
++                .map(|_| ())
++        };
++        match set_exits(requested) {
++            Err(err)
++                if requested != extended_exits
++                    && err.code() == windows_sys::Win32::Foundation::E_INVALIDARG =>
++            {
++                tracing::warn!(
++                    "retrying WHP without GPA fault exits: {:#x}",
++                    extended_exits.0
++                );
++                set_exits(extended_exits).for_op("set extended vm exits without GPA faults")?;
++            }
++            result => result.for_op("set extended vm exits")?,
++        }
+ 
+         let whp = whp_config.create().for_op("set up partition")?;
+         whp.suspend_time().for_op("suspend partition time")?;
