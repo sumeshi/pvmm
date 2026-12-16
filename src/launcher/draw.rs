@@ -5,6 +5,8 @@ use std::os::windows::fs::MetadataExt;
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 pub(super) type Area = [i32; 4];
+const CONTROL_RADIUS: i32 = 3;
+const PANEL_RADIUS: i32 = 5;
 const BG: u32 = 0x16171b;
 const SIDE: u32 = 0x1c1d22;
 const CARD: u32 = 0x1e1f25;
@@ -220,7 +222,7 @@ impl<'a> Surface<'a> {
         } else {
             (BUTTON, 0x3e4049, FG)
         };
-        self.panel(r, 8, bg, line);
+        self.panel(r, CONTROL_RADIUS, bg, line);
         self.text(r, s, sz, fg, true);
     }
     fn exit_prompt(&mut self, guest_shutdown: bool) {
@@ -294,10 +296,10 @@ impl<'a> Surface<'a> {
             let area = [13, y, 209, 48];
             let hot = self.control(Select(i), area);
             if i == db.current {
-                self.panel(area, 8, 0x343146, 0x343146);
+                self.panel(area, CONTROL_RADIUS, 0x343146, 0x343146);
                 self.panel([13, y + 13, 3, 22], 1, ACCENT, ACCENT);
             } else if hot {
-                self.panel(area, 8, BUTTON, BUTTON);
+                self.panel(area, CONTROL_RADIUS, BUTTON, BUTTON);
             }
             if self.ui.active(&m.path) {
                 self.dot(206, y + 24, 4, 0x61d6a7);
@@ -342,7 +344,7 @@ impl<'a> Surface<'a> {
         self.panel([16, h - 68, 203, 1], 0, EDGE, EDGE);
         let hot = self.control(Settings, [13, h - 57, 208, 42]);
         if hot {
-            self.panel([13, h - 57, 208, 42], 7, BUTTON, BUTTON);
+            self.panel([13, h - 57, 208, 42], CONTROL_RADIUS, BUTTON, BUTTON);
         }
         self.text([24, h - 57, 27, 42], "\u{e713}", -17, SUB, true);
         self.text([60, h - 57, 141, 42], "Settings", 14, FG, false);
@@ -408,7 +410,7 @@ impl<'a> Surface<'a> {
         if self.ui.palette {
             self.ui.buttons.clear();
             self.ui.graph = [0; 4];
-            self.panel([269, 102, 229, 103], 12, BUTTON, 0x525360);
+            self.panel([269, 102, 229, 103], PANEL_RADIUS, BUTTON, 0x525360);
             for (i, &c) in COLORS.iter().enumerate() {
                 let x = 299 + (i % 5) as i32 * 42;
                 let y = 132 + (i / 5) as i32 * 42;
@@ -427,7 +429,7 @@ impl<'a> Surface<'a> {
     fn resources(&mut self, m: &Machine) {
         let network = self.ui.session(&m.path).map(|vm| vm.network);
         let width = (self.w - 308) / 3;
-        self.panel([272, 132, self.w - 308, 115], 12, CARD, EDGE);
+        self.panel([272, 132, self.w - 308, 115], PANEL_RADIUS, CARD, EDGE);
         for (i, (glyph, label)) in [
             ("\u{e950}", "CPU"),
             ("\u{e977}", "Memory"),
@@ -459,7 +461,7 @@ impl<'a> Surface<'a> {
                     continue;
                 }
                 let left = x + width - 116;
-                self.panel([left, 191, 68, 29], 6, BUTTON, 0x41424a);
+                self.panel([left, 191, 68, 29], CONTROL_RADIUS, BUTTON, 0x41424a);
                 self.panel([left + 34, 197, 1, 17], 0, 0x464751, 0x464751);
                 for (j, a) in [minus, plus].iter().enumerate() {
                     let r = [left + 34 * j as i32, 191, 34, 29];
@@ -527,7 +529,7 @@ impl<'a> Surface<'a> {
         self.button(SnapshotMenu, [w - 76, 278, 40, 36], "\u{e712}", -17);
         if m.snapshots.is_empty() {
             let y = 329 + (gh + 79) / 2;
-            self.panel([272, 329, gw, gh + 79], 12, CARD, EDGE);
+            self.panel([272, 329, gw, gh + 79], PANEL_RADIUS, CARD, EDGE);
             self.text([272, y - 32, gw, 30], "No snapshots yet", 16, FG, true);
             self.text(
                 [272, y, gw, 28],
@@ -544,9 +546,14 @@ impl<'a> Surface<'a> {
         }
         let graph = [272, 329, gw, gh];
         self.ui.graph = graph;
-        self.panel([272, 329, gw, gh + 79], 12, CARD, EDGE);
-        self.panel(graph, 12, GRID, EDGE);
-        self.panel([273, 329 + gh - 12, gw - 2, 12], 0, GRID, GRID);
+        self.panel([272, 329, gw, gh + 79], PANEL_RADIUS, CARD, EDGE);
+        self.panel(graph, PANEL_RADIUS, GRID, EDGE);
+        self.panel(
+            [273, 329 + gh - PANEL_RADIUS, gw - 2, PANEL_RADIUS],
+            0,
+            GRID,
+            GRID,
+        );
         self.panel([273, 329 + gh, gw - 2, 1], 0, EDGE, EDGE);
         // SAFETY: confine all graph operations to the scrollable viewport.
         let saved = unsafe {
@@ -674,7 +681,7 @@ impl<'a> Surface<'a> {
             RestoreDC(self.dc, saved);
         }
         let y = gh + 283;
-        self.panel([288, y, 140, 31], 7, CARD, EDGE);
+        self.panel([288, y, 140, 31], CONTROL_RADIUS, CARD, EDGE);
         for (x, a, g) in [
             (288, ZoomOut, "\u{e921}"),
             (359, ZoomIn, "\u{e710}"),
@@ -753,7 +760,7 @@ pub(super) fn editor_panel(dc: HDC, r: RECT, field: bool) {
             r.right - r.left + 2 * pad,
             r.bottom - r.top + 2 * pad,
         ],
-        if field { 8 } else { 0 },
+        if field { CONTROL_RADIUS } else { 0 },
         if field { BUTTON } else { BG },
         if field { EDGE } else { BG },
     );

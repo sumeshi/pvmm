@@ -7,7 +7,7 @@ Thank you to the OpenVMM maintainers and contributors for sharing the virtualiza
 ## Run a VM
 
 1. Enable CPU virtualization in firmware and **Windows Hypervisor Platform** in Windows Features. Restart Windows.
-2. Download **pvmm-windows-x64** from a successful [Windows build](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml). Extract the entire ZIP to a writable folder. Keep `MSVM.fd` beside `pvmm.exe`.
+2. Download the Windows x64 ZIP from [Releases](https://github.com/sumeshi/clausvm/releases) or **pvmm-windows-x64** from a successful [Windows build](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml). Extract the entire ZIP to a writable folder. Keep `MSVM.fd` beside `pvmm.exe`.
 3. Run `pvmm.exe`. Click **+** or drop your own ISO or standalone VHDX onto the launcher. Choose CPU and memory, then click **Start**. Networking defaults to off.
 4. Shut down inside the guest. Choose **Discard** or **Save snapshot**. Closing the guest window stops it abruptly and can lose recent writes.
 
@@ -45,5 +45,7 @@ For a Windows DVD stuck at “Press any key”, try **Settings → Send Space 2 
 ## Build
 
 Use a short checkout path, Git, PowerShell 7.3+, Rust 1.97+ (x64 MSVC), Visual Studio 2022 Desktop development with C++ (v143) and Windows 11 SDK 10.0.26100+. In x64 Developer PowerShell, run `pwsh -File .\scripts\build.ps1 -Release` to create `target/pvmm-release.zip`. Preview the launcher alone with `cargo run --locked --example launcher`.
+
+Pushing a tag such as `v0.1.0` publishes a GitHub Release with the tested ZIP and its SHA-256 checksum. Tags such as `v0.1.0-rc.1` create prereleases. Branch pushes and manual builds do not publish releases.
 
 [Design and dependencies](docs/design.md) · [Tests and troubleshooting](docs/testing.md)
