@@ -4,9 +4,9 @@
 
 | Area | Evidence |
 | --- | --- |
-| CLI, arguments, input conversion and history | 8 tests passed on Linux, including 2 history tests |
+| CLI, arguments, input conversion and history | 10 tests passed on Linux, including 4 history and file handling tests |
 | OpenVMM integration | 6 tests passed on Linux covering boot key options, deferred save after disk teardown, overwrite refusal and retry, branch restoration across processes, configuration, ISO devices, NIC selection and VHDX writes and reopening |
-| Upstream disk_layered and disklayer_ram | 6 and 17 tests passed on Linux respectively. The added delta test covers 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
+| Upstream disk_layered and disklayer_ram | 6 and 18 tests passed on Linux respectively. The delta and export tests cover bounded sparse batches, 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
 | Windows x64 | Rust type checks passed for the frontend, openvmm_entry, openvmm_resources, openvmm_hypervisors and their tests |
 | Earlier CLI executable and ZIP | [Windows x64 CI](https://github.com/sumeshi/clausvm/actions/runs/49633281007) passed Rust and OpenVMM integration tests, built the release, extracted the ZIP, checked required files and `--help`, and uploaded the artifact |
 | Windows 11 Home and Pro hardware | Pending. CI uses Windows Server 2025 |
@@ -127,3 +127,17 @@ Use the executable and MSVM.fd from the same build with the same ISO.
 - Once Windows Setup appears, verify that Tab moves focus and exit without installing. Repeat with manual input and no automatic key. Confirm Alpine login still works.
 
 All 48 Linux tests passed with `cargo test --locked -p firmware_uefi --features crypto/native,pvmm-console --lib`. Hardware boot and input acceptance tests remain pending.
+
+## Portable workflows and disk output
+
+Linux integration tests export an ISO working-disk marker, reopen and clone the generated VHDX, apply another snapshot to that VHDX and check both the original and merged sectors. The tests also reject an existing target and a mismatched base. The configuration test checks that an ISO has a DVD request channel. These tests do not establish bootability or live ejection.
+
+A Windows Server 2025 preview run [edited a snapshot name and description and selected a default](https://github.com/sumeshi/clausvm/actions/runs/49723995714). A [synthetic console test](https://github.com/sumeshi/clausvm/actions/runs/49724395318) verified the title bar commands, key sequence, eject callback and discard override. Neither preview ran a guest.
+
+On Windows 11 hardware, use disposable copies of test images and record hashes before and after each operation.
+
+1. Open one image inside the portable folder and another outside. Save two branches. Edit a name and description, set a default, select a different node for one launch, then switch away and back. Check the original default and marker. Move the entire portable folder and repeat from a different working directory.
+2. Remove a snapshot from history and check the file remains. Reopen it, cancel deletion, then confirm deletion on a test copy. Check that a child still restores, and that deleting a default selects the base next time.
+3. Export an installed disk to a new VHDX. Boot it independently without the original ISO. Clone a selected snapshot to another folder. Verify the new sidebar entry, CPU and RAM, initial network state, marker and independent history. Test low space and existing output names.
+4. Use the guest title bar menu to send Ctrl+Alt+Del to a Windows guest. Check for a response in the guest and no stuck modifiers. Eject an unused ISO, verify the drive becomes empty and verify a new session attaches the ISO again.
+5. Enable **Always discard on exit**. Verify guest shutdown and window close both skip the prompt. Use **Ask on exit for this session**, shut down cleanly and save once. The next session should still discard automatically. Re-enable prompting in Settings.

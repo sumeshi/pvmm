@@ -233,7 +233,7 @@ impl<'a> Surface<'a> {
     }
     fn exit_prompt(&mut self, guest_shutdown: bool) {
         self.panel([0, 0, self.w, self.h], 0, BG, BG);
-        if self.ui.saving {
+        if self.ui.job.is_some() {
             self.text([28, 50, 440, 40], "Saving disk snapshot…", 22, FG, false);
             self.text(
                 [28, 96, 440, 28],
@@ -265,6 +265,17 @@ impl<'a> Surface<'a> {
     fn draw(&mut self, db: &Library) {
         let (w, h) = (self.w, self.h);
         self.panel([0, 0, w, h], 0, BG, BG);
+        if self.ui.job.is_some() {
+            self.text([0, h / 2 - 40, w, 38], "Writing disk image…", 22, FG, true);
+            self.text(
+                [0, h / 2, w, 34],
+                "Keep PVMM open until the operation finishes.",
+                15,
+                SUB,
+                true,
+            );
+            return;
+        }
         self.panel([0, 0, 236, h], 0, SIDE, EDGE);
         self.text([23, 22, 150, 34], "Virtual machines", 13, SUB, false);
         self.button(Image, [187, 26, 27, 27], "\u{e710}", -13);
@@ -381,7 +392,11 @@ impl<'a> Surface<'a> {
         self.snapshots(m);
         self.text(
             [w - 470, h - 54, 434, 36],
-            "Choose whether to save disk changes when the session ends",
+            if db.always_discard {
+                "Changes will be discarded automatically on exit"
+            } else {
+                "Choose whether to save disk changes when the session ends"
+            },
             13,
             SUB,
             true,
@@ -607,11 +622,16 @@ impl<'a> Surface<'a> {
                 self.dot(x, y, radius - 2, GRID);
                 self.dot(x, y, radius / 3, tone);
             }
-            let title = if i == 0 {
-                "Base image".into()
-            } else {
-                name(m.disk(i))
-            };
+            let title = m.title(i);
+            if m.default_node == i {
+                self.text(
+                    [x - 42, y - radius - 27, 84, 20],
+                    "Default",
+                    12,
+                    ACCENT,
+                    true,
+                );
+            }
             self.text(
                 [x - label / 2, y + radius + 5, label, 22],
                 &title,
@@ -650,15 +670,24 @@ impl<'a> Surface<'a> {
         let footer = 329 + gh;
         self.panel([292, footer + 21, 36, 36], 9, 0x312d42, 0x312d42);
         self.text([292, footer + 21, 36, 36], "\u{e8b7}", -17, ACCENT, true);
-        let label = if self.ui.node == 0 {
-            "Base image".into()
+        let label = m.title(self.ui.node);
+        let description = if self.ui.node == 0 {
+            ""
         } else {
-            name(disk)
+            &m.snapshots[self.ui.node - 1].description
         };
         self.text([341, footer + 13, w - 600, 26], &label, 15, FG, false);
         self.text(
             [341, footer + 39, w - 600, 24],
-            &stat(disk).1,
+            &if description.is_empty() {
+                stat(disk).1
+            } else {
+                format!(
+                    "{}   ·   {}",
+                    description.replace(['\r', '\n'], " "),
+                    stat(disk).1
+                )
+            },
             13,
             SUB,
             false,

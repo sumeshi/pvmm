@@ -12,26 +12,34 @@ pub const COLORS: [u32; 10] = [
     0xadb5c7,
 ];
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Library {
     pub images: Vec<Machine>,
     pub current: usize,
+    #[serde(default)]
+    pub always_discard: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Machine {
     pub path: PathBuf,
     pub color: usize,
     pub cpu: u32,
     pub ram: u32,
     pub snapshots: Vec<Snapshot>,
+    #[serde(default)]
+    pub default_node: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
     pub path: PathBuf,
     // 0 is the base, snapshot numbers start at 1.
     pub parent: usize,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 impl Machine {
@@ -46,11 +54,36 @@ impl Machine {
         if let Some(index) = self.snapshots.iter().position(|s| s.path == path) {
             return index + 1;
         }
-        self.snapshots.push(Snapshot { path, parent });
+        self.snapshots.push(Snapshot {
+            path,
+            parent,
+            name: String::new(),
+            description: String::new(),
+        });
         self.snapshots.len()
+    }
+    pub fn title(&self, node: usize) -> String {
+        if node == 0 {
+            return "Base image".into();
+        }
+        let snap = &self.snapshots[node - 1];
+        if snap.name.is_empty() {
+            snap.path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            snap.name.clone()
+        }
     }
     pub fn forget(&mut self, node: usize) {
         let removed = self.snapshots.remove(node - 1);
+        if self.default_node == node {
+            self.default_node = 0;
+        } else if self.default_node > node {
+            self.default_node -= 1;
+        }
         for s in &mut self.snapshots {
             if s.parent == node {
                 s.parent = removed.parent;
@@ -116,6 +149,7 @@ impl Library {
                     cpu: 2,
                     ram: 4096,
                     snapshots: vec![],
+                    default_node: 0,
                 });
                 self.images.len() - 1
             });
@@ -130,21 +164,39 @@ impl Library {
             m.attach(path, parent);
         }
     }
+    // Keep runtime paths absolute. Only paths inside the portable folder
+    // are relative in the JSON, independent of the working directory.
+    fn paths(&mut self, convert: impl Fn(&Path) -> PathBuf) {
+        for m in &mut self.images {
+            m.path = convert(&m.path);
+            for snap in &mut m.snapshots {
+                snap.path = convert(&snap.path);
+            }
+        }
+    }
     pub fn read(file: &Path) -> io::Result<Self> {
         let data = match fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e),
         };
-        let db: Self = serde_json::from_slice(&data)?;
+        let mut db: Self = serde_json::from_slice(&data)?;
+        db.paths(|path| file.parent().unwrap().join(path));
         if db.current >= db.images.len().max(1)
             || db.images.iter().any(|m| {
-                m.color >= COLORS.len()
+                m.default_node > m.snapshots.len()
+                    || m.color >= COLORS.len()
                     || !(1..=64).contains(&m.cpu)
                     || !(512..=65536).contains(&m.ram)
                     || !m.ram.is_power_of_two()
                     || m.launch(0, false).boot().is_err()
-                    || m.snapshots.iter().enumerate().any(|(i, s)| s.parent > i)
+                    || m.snapshots.iter().enumerate().any(|(i, s)| {
+                        s.parent > i
+                            || !s
+                                .path
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("pvmm"))
+                    })
             })
         {
             return Err(io::Error::new(
@@ -156,11 +208,35 @@ impl Library {
     }
     pub fn write(&self, file: &Path) -> io::Result<()> {
         let mut new = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
-        serde_json::to_writer_pretty(&mut new, self)?;
+        let mut portable = self.clone();
+        portable.paths(|p| {
+            p.strip_prefix(file.parent().unwrap())
+                .unwrap_or(p)
+                .to_owned()
+        });
+        serde_json::to_writer_pretty(&mut new, &portable)?;
         new.as_file().sync_all()?;
         new.persist(file)?;
         Ok(())
     }
+}
+
+pub(crate) fn delete_snapshot(path: &Path) -> io::Result<()> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path)?;
+    let mut magic = [0; 8];
+    if !meta.is_file()
+        || !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pvmm"))
+        || fs::File::open(path)?.read_exact(&mut magic).is_err()
+        || &magic != b"PVMMDS01"
+    {
+        return Err(io::Error::other(
+            "This is not a PVMM snapshot. Remove it from history instead.",
+        ));
+    }
+    fs::remove_file(path)
 }
 
 // Lock only while the launcher edits metadata. A running guest holds no lock.
@@ -190,18 +266,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ui.json");
         let vm = edit(&file, |db| {
-            db.select("test.iso".into());
+            db.select(dir.path().join("test.iso"));
             db.select("image-💿.vhdx".into());
-            db.select("test.iso".into());
+            db.select(dir.path().join("test.iso"));
             assert_eq!(db.images.len(), 2);
             let m = &mut db.images[0];
             m.cpu = 4;
-            m.attach("A.pvmm".into(), 0);
+            m.attach(dir.path().join("A.pvmm"), 0);
             Ok(m.launch(1, true))
         })
         .unwrap();
         assert!(vm.network && vm.ask_on_exit && vm.save.is_none());
-        assert_eq!(vm.restore.as_deref(), Some(Path::new("A.pvmm")));
+        assert_eq!(
+            vm.restore.as_deref(),
+            Some(dir.path().join("A.pvmm").as_path())
+        );
         edit(&file, |db| {
             assert_eq!(db.images[0].snapshots.len(), 1);
             db.record(&vm, "B.pvmm".into());
@@ -215,16 +294,69 @@ mod tests {
         let next = m.launch(2, false);
         assert_eq!(next.cpus, 4);
         assert!(!next.network && next.save.is_none());
-        assert_eq!(next.restore.as_deref(), Some(Path::new("B.pvmm")));
+        assert_eq!(
+            next.restore.as_deref(),
+            Some(dir.path().join("B.pvmm").as_path())
+        );
         m.forget(1);
         assert_eq!(m.layout(), [(0, 1), (1, 0), (1, 2)]);
     }
+    #[test]
+    fn portable_defaults_and_metadata_follow_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        let other = dir.path().join("external.vhdx");
+        edit(&old.join("launcher.json"), |db| {
+            db.always_discard = true;
+            db.select(other.clone());
+            db.select(old.join("vm.iso"));
+            let m = &mut db.images[1];
+            m.attach(old.join("a.pvmm"), 0);
+            m.attach(old.join("b.pvmm"), 1);
+            m.snapshots[1].name = "Tools".into();
+            m.snapshots[1].description = "Ready".into();
+            m.default_node = 2;
+            Ok(())
+        })
+        .unwrap();
+        fs::rename(&old, &new).unwrap();
+        let mut db = Library::read(&new.join("launcher.json")).unwrap();
+        assert!(db.always_discard);
+        assert_eq!(db.images[0].path, other);
+        let m = &mut db.images[1];
+        assert_eq!(m.path, new.join("vm.iso"));
+        assert_eq!(m.default_node, 2);
+        m.forget(1);
+        assert_eq!(m.default_node, 1);
+        assert_eq!(m.title(1), "Tools");
+        assert_eq!(m.snapshots[0].description, "Ready");
+        assert_eq!(m.disk(1), new.join("b.pvmm"));
+        m.forget(1);
+        assert_eq!(m.default_node, 0);
+    }
+
+    #[test]
+    fn delete_requires_a_snapshot_and_never_deletes_the_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.vhdx");
+        let bad = dir.path().join("bad.pvmm");
+        let snapshot = dir.path().join("a.pvmm");
+        fs::write(&base, b"PVMMDS01").unwrap();
+        fs::write(&bad, b"not a snapshot").unwrap();
+        fs::write(&snapshot, b"PVMMDS01").unwrap();
+        assert!(delete_snapshot(&base).is_err());
+        assert!(delete_snapshot(&bad).is_err());
+        delete_snapshot(&snapshot).unwrap();
+        assert!(base.is_file() && bad.is_file() && !snapshot.exists());
+    }
+
     #[test]
     fn reject_cyclic_graph_and_preserve_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("ui.json");
         let mut db = Library::default();
-        db.select("test.iso".into());
+        db.select(dir.path().join("test.iso"));
         db.images[0].attach("loop.pvmm".into(), 1);
         db.write(&file).unwrap();
         let old = fs::read(&file).unwrap();

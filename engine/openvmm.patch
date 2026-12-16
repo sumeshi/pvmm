@@ -88,18 +88,23 @@ index 7d55c91..8bfa8e2 100644
  name = "quote"
  version = "1.0.47"
 diff --git a/openvmm/openvmm_entry/Cargo.toml b/openvmm/openvmm_entry/Cargo.toml
-index 80c72f3..2fd7c7b 100644
+index 80c72f3..17e3456 100644
 --- a/openvmm/openvmm_entry/Cargo.toml
 +++ b/openvmm/openvmm_entry/Cargo.toml
-@@ -14,6 +14,7 @@ otel = ["dep:otel_tracing"]
+@@ -14,6 +14,12 @@ otel = ["dep:otel_tracing"]
  ttrpc = []
  
  [dependencies]
++disk_layered.workspace = true
++disklayer_vhdx.workspace = true
++vhdx.workspace = true
++scsi_buffers.workspace = true
++guestmem.workspace = true
 +pvmm = { path = "../../pvmm" }
  chipset_resources.workspace = true
  chipset_device_worker_defs.workspace = true
  crypto.workspace = true
-@@ -99,6 +100,7 @@ rustyline = { workspace = true, features = ["derive"] }
+@@ -99,6 +105,7 @@ rustyline = { workspace = true, features = ["derive"] }
  shell-words.workspace = true
  socket2 = { workspace = true, features = ["all"] }
  tempfile.workspace = true
@@ -107,7 +112,7 @@ index 80c72f3..2fd7c7b 100644
  thiserror.workspace = true
  tracing.workspace = true
  tracing-subscriber = { workspace = true, features = ["env-filter"] }
-@@ -114,6 +116,7 @@ vmswitch.workspace = true
+@@ -114,6 +121,7 @@ vmswitch.workspace = true
  virt_whp.workspace = true
  vmbus_proxy.workspace = true
  whp.workspace = true
@@ -115,16 +120,11 @@ index 80c72f3..2fd7c7b 100644
  
  win_etw_tracing.workspace = true
  
-@@ -129,6 +132,12 @@ features = [
+@@ -129,6 +137,7 @@ features = [
  build_rs_guest_arch.workspace = true
  
  [dev-dependencies]
 +disk_backend.workspace = true
-+disk_layered.workspace = true
-+guestmem.workspace = true
-+scsi_buffers.workspace = true
-+vhdx.workspace = true
-+disklayer_vhdx.workspace = true
  test_with_tracing.workspace = true
  
  [lints]
@@ -169,7 +169,7 @@ index 8cc7095..b8b01f7 100644
      MemoryDiff(Box<DiskCliKind>),
      // sql:<path>[;create=<len>]
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..e2ac0dd 100644
+index e1c74f6..8dc561b 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -192,7 +192,15 @@ index e1c74f6..e2ac0dd 100644
              eprintln!("fatal error: {:?}", err);
              1
          }
-@@ -1791,16 +1797,12 @@ async fn vm_config_from_command_line(
+@@ -199,6 +205,7 @@ struct VmResources {
+     shutdown_ic: Option<mesh::Sender<hyperv_ic_resources::shutdown::ShutdownRpc>>,
+     acpi_power_button: Option<mesh::Sender<PowerButtonRpc>>,
+     kvp_ic: Option<mesh::Sender<hyperv_ic_resources::kvp::KvpConnectRpc>>,
++    dvd_rpc: Option<mesh::Sender<scsidisk_resources::SimpleScsiDvdRequest>>,
+     scsi_rpc: Option<mesh::Sender<ScsiControllerRequest>>,
+     nvme_vtl2_rpc: Option<mesh::Sender<NvmeControllerRequest>>,
+     consomme_rpc: Option<mesh::Sender<net_backend_resources::consomme::ConsommeRequest>>,
+@@ -1791,16 +1798,12 @@ async fn vm_config_from_command_line(
      };
  
      if opt.gfx {
@@ -210,7 +218,7 @@ index e1c74f6..e2ac0dd 100644
                  }
                  .into_resource(),
              ),
-@@ -2634,6 +2636,14 @@ fn disk<T: IntoResource<DiskHandleKind>>(disk: T) -> LayerOrDisk {
+@@ -2634,6 +2637,14 @@ fn disk<T: IntoResource<DiskHandleKind>>(disk: T) -> LayerOrDisk {
              LayerOrDisk::Disk(disk.into_resource())
          }
          match disk_cli {
@@ -225,7 +233,7 @@ index e1c74f6..e2ac0dd 100644
              &DiskCliKind::Memory(len) => {
                  layers.push(layer(RamDiskLayerHandle {
                      len: Some(len),
-@@ -2835,14 +2845,16 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+@@ -2835,14 +2846,16 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
      #[cfg(windows)]
      pal::windows::disable_hard_error_dialog();
  
@@ -243,7 +251,7 @@ index e1c74f6..e2ac0dd 100644
      opt.validate_vm_options()?;
  
      // Print the version number. This comes after argument parsing to not interfere
-@@ -2953,7 +2965,9 @@ async fn run_control_inner(
+@@ -2953,7 +2966,9 @@ async fn run_control_inner(
      let (mut vm_config, mut resources) = vm_config_from_command_line(driver, mesh, &opt).await?;
  
      let mut vnc_worker = None;
@@ -254,7 +262,7 @@ index e1c74f6..e2ac0dd 100644
          // Parse the listen address. Try as a full SocketAddr (host:port) first;
          // fall back to a bare IP, using the configured port.
          let addr: std::net::SocketAddr = if let Ok(sa) =
-@@ -3067,7 +3081,7 @@ async fn run_control_inner(
+@@ -3067,7 +3082,7 @@ async fn run_control_inner(
          None
      };
  
@@ -263,7 +271,7 @@ index e1c74f6..e2ac0dd 100644
      let (vm_rpc, rpc_recv) = mesh::channel();
      let (notify_send, notify_recv) = mesh::channel();
      let vm_worker = {
-@@ -3107,7 +3121,9 @@ async fn run_control_inner(
+@@ -3107,7 +3122,9 @@ async fn run_control_inner(
          tracing::info!("restoring VM from snapshot");
      }
  
@@ -274,7 +282,7 @@ index e1c74f6..e2ac0dd 100644
          vm_rpc.call(VmRpc::Resume, ()).await?;
      }
  
-@@ -3167,6 +3183,23 @@ async fn run_control_inner(
+@@ -3167,6 +3184,24 @@ async fn run_control_inner(
          controller.run(vm_controller_recv, vm_controller_event_send, notify_recv),
      );
  
@@ -286,6 +294,7 @@ index e1c74f6..e2ac0dd 100644
 +            local_input,
 +            vm_rpc,
 +            opt.boot_key_ms,
++            resources.dvd_rpc.take(),
 +            vm_controller_send,
 +            vm_controller_event_recv,
 +        ).await;
@@ -298,6 +307,47 @@ index e1c74f6..e2ac0dd 100644
      // Run the REPL with shareable resources.
      let repl_result = repl::run_repl(
          driver,
+diff --git a/openvmm/openvmm_entry/src/storage_builder.rs b/openvmm/openvmm_entry/src/storage_builder.rs
+index 1607373..38123f9 100644
+--- a/openvmm/openvmm_entry/src/storage_builder.rs
++++ b/openvmm/openvmm_entry/src/storage_builder.rs
+@@ -122,6 +122,7 @@ pub struct RelayTarget {
+ }
+ 
+ pub(super) struct StorageBuilder {
++    dvd_rpc: Option<mesh::Sender<scsidisk_resources::SimpleScsiDvdRequest>>,
+     vtl0_ide_disks: Vec<IdeDeviceConfig>,
+     storvsp_ide_handles: Vec<(DeviceVtl, Resource<VmbusDeviceHandleKind>)>,
+     vtl0_scsi_devices: Vec<ScsiDeviceAndPath>,
+@@ -205,6 +206,7 @@ fn from(value: UnderhillDiskSource) -> Self {
+ impl StorageBuilder {
+     pub fn new(openhcl_vtl: Option<DeviceVtl>) -> Self {
+         Self {
++            dvd_rpc: None,
+             vtl0_ide_disks: Vec::new(),
+             storvsp_ide_handles: Vec::new(),
+             vtl0_scsi_devices: Vec::new(),
+@@ -494,9 +496,11 @@ async fn add_inner(
+                         anyhow::bail!("`nsid` is not valid for SCSI controller '{controller}'");
+                     }
+                     let device = if is_dvd {
++                        let (send, recv) = mesh::channel();
++                        self.dvd_rpc = Some(send);
+                         SimpleScsiDvdHandle {
+                             media: Some(disk),
+-                            requests: None,
++                            requests: Some(recv),
+                         }
+                         .into_resource()
+                     } else {
+@@ -740,6 +744,7 @@ pub fn build_config(
+         resources: &mut VmResources,
+         scsi_sub_channels: u16,
+     ) -> anyhow::Result<()> {
++        resources.dvd_rpc = self.dvd_rpc.take();
+         config.ide_disks.append(&mut self.vtl0_ide_disks);
+         if !self.storvsp_ide_handles.is_empty() {
+             anyhow::ensure!(
 diff --git a/openvmm/openvmm_entry/src/tracing_init.rs b/openvmm/openvmm_entry/src/tracing_init.rs
 index e667a1d..e881f39 100644
 --- a/openvmm/openvmm_entry/src/tracing_init.rs
@@ -608,6 +658,22 @@ index b34443b..7edf9fb 100644
  );
  
  impl ResolveResource<DiskLayerHandleKind, RamDiskLayerHandle> for RamDiskLayerResolver {
+diff --git a/vm/devices/storage/disklayer_vhdx/src/lib.rs b/vm/devices/storage/disklayer_vhdx/src/lib.rs
+index f06c27c..bd7f37c 100644
+--- a/vm/devices/storage/disklayer_vhdx/src/lib.rs
++++ b/vm/devices/storage/disklayer_vhdx/src/lib.rs
+@@ -51,6 +51,11 @@ pub struct VhdxLayer {
+ }
+ 
+ impl VhdxLayer {
++    /// Drain the log before publishing a standalone exported disk.
++    pub async fn close(self) -> Result<(), vhdx::VhdxIoError> {
++        self.vhdx.close().await
++    }
++
+     /// Create a `VhdxLayer` from an open `VhdxFile` and a clone of the
+     /// `BlockingFile` used to open it.
+     ///
 diff --git a/vm/devices/uidevices/src/keyboard/mod.rs b/vm/devices/uidevices/src/keyboard/mod.rs
 index 4338176..e7a0a62 100644
 --- a/vm/devices/uidevices/src/keyboard/mod.rs

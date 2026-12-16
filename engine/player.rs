@@ -11,10 +11,81 @@ use pvmm::{Boot, Launch};
 use pvmm::{Input, display};
 use std::path::PathBuf;
 
+// Export never attaches a guest disk or registers a process-wide RAM session.
+// Write a private sibling file, drain the VHDX log, then publish without clobbering.
+#[cfg(any(windows, test))]
+fn export_disk(launch: &Launch, dest: &std::path::Path) -> anyhow::Result<()> {
+    use disk_layered::LayerIo;
+    use disklayer_vhdx::{VhdxLayer, io::BlockingFile};
+    use guestmem::GuestMemory;
+    use scsi_buffers::OwnedRequestBuffers;
+    use std::io::{Seek, Write};
+
+    let iso = launch.boot().map_err(anyhow::Error::msg)? == Boot::Dvd;
+    let copy_iso = iso && launch.restore.is_none();
+    let ext = if copy_iso { "iso" } else { "vhdx" };
+    anyhow::ensure!(
+        dest.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            && !dest.try_exists()?,
+        "Choose a new .{ext} file"
+    );
+    let mut base = disklayer_ram::snapshot::open_pinned(&launch.image)?;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(dest.parent().context("missing destination folder")?)?;
+    if !iso || copy_iso {
+        std::io::copy(&mut base, &mut temp)?;
+        temp.flush()?;
+        base.rewind()?;
+    }
+    if !copy_iso {
+        let file = BlockingFile::new(temp.as_file().try_clone()?);
+        crate::DefaultPool::run_with(async |driver| -> anyhow::Result<()> {
+            if iso {
+                let mut params = vhdx::CreateParams {
+                    disk_size: 32 << 30,
+                    ..Default::default()
+                };
+                vhdx::create(&file, &mut params).await?;
+            }
+            let disk = vhdx::VhdxFile::open(file.clone()).writable(&driver).await?;
+            anyhow::ensure!(
+                !disk.has_parent(),
+                "Only standalone VHDX files can be cloned"
+            );
+            let layer = VhdxLayer::new(disk, file, false);
+            if let Some(path) = &launch.restore {
+                let size = layer.sector_size();
+                let mut records = disklayer_ram::snapshot::Records::for_export(
+                    path,
+                    base,
+                    size,
+                    layer.sector_count(),
+                )?;
+                const BATCH: usize = 1024 * 1024;
+                let memory = GuestMemory::allocate(BATCH);
+                let mut bytes = Vec::with_capacity(BATCH);
+                while let Some(start) = records.read_run(&mut bytes, BATCH)? {
+                    memory.write_at(0, &bytes)?;
+                    let buffers = OwnedRequestBuffers::linear(0, bytes.len(), false);
+                    layer.write(&buffers.buffer(&memory), start, false).await?;
+                }
+            }
+            layer.sync_cache().await?;
+            layer.close().await?;
+            Ok(())
+        })?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(dest)?;
+    Ok(())
+}
+
 pub fn parse_launch() -> anyhow::Result<Launch> {
     #[cfg(windows)]
     if std::env::args_os().len() == 1 {
-        match pvmm::launcher::show()? {
+        match pvmm::launcher::show(|vm, path| export_disk(vm, path).map_err(|e| format!("{e:#}")))?
+        {
             Some(launch) => return Ok(launch),
             None => std::process::exit(0),
         }
@@ -165,6 +236,7 @@ pub async fn play(
     input: mesh::Sender<InputData>,
     vm_rpc: mesh::Sender<openvmm_defs::rpc::VmRpc>,
     boot_key_ms: Option<u32>,
+    dvd: Option<mesh::Sender<scsidisk_resources::SimpleScsiDvdRequest>>,
     controller: mesh::Sender<VmControllerRpc>,
     mut events: mesh::Receiver<VmControllerEvent>,
 ) -> anyhow::Result<i32> {
@@ -183,6 +255,15 @@ pub async fn play(
                 display::run(
                     Frame(view),
                     &console_stop,
+                    dvd.map(|tx| {
+                        move || {
+                            futures::executor::block_on(tx.call_failable(
+                                scsidisk_resources::SimpleScsiDvdRequest::ChangeMedia,
+                                None,
+                            ))
+                            .map_err(|e| format!("{e:#}"))
+                        }
+                    }),
                     |focused| ready.send(focused),
                     |event| {
                         if first_key && matches!(event, Input::Key { down: true, .. }) {
@@ -380,6 +461,7 @@ mod tests {
                 assert!(matches!(config.load_mode, crate::LoadMode::Uefi { .. }));
                 assert_eq!(config.processor_topology.proc_count, 3);
                 assert!(resources.framebuffer_access.is_some());
+                assert!(resources.dvd_rpc.is_some());
                 for id in ["keyboard", "mouse", "video", "scsi"] {
                     assert!(has(id), "{id}");
                 }
@@ -475,6 +557,27 @@ mod tests {
         });
     }
 
+    fn verify_export(path: &std::path::Path, marker: u8) {
+        use disklayer_vhdx::io::BlockingFile;
+        use vhdx::{AsyncFile, ReadRange};
+        crate::DefaultPool::run_with(async |_| {
+            let file = BlockingFile::open(path, true).unwrap();
+            let disk = vhdx::VhdxFile::open(file.clone())
+                .read_only()
+                .await
+                .unwrap();
+            assert_eq!(disk.disk_size(), 32 << 30);
+            assert!(!disk.has_parent());
+            let mut ranges = vec![];
+            let _guard = disk.resolve_read(42 * 512, 512, &mut ranges).await.unwrap();
+            let ReadRange::Data { file_offset, .. } = ranges[0] else {
+                panic!("missing marker")
+            };
+            let data = file.read_into(file_offset, vec![0; 512]).await.unwrap();
+            assert_eq!(data, vec![marker; 512]);
+        });
+    }
+
     #[test]
     fn iso_snapshot_sessions() {
         use disk_backend::resolve::{ResolveDiskParameters, ResolvedDisk};
@@ -497,6 +600,7 @@ mod tests {
                 "restore",
                 "branch",
                 "reopen-branch",
+                "vhdx",
                 "restore",
             ] {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -509,8 +613,36 @@ mod tests {
                 let bytes = std::fs::read(&saved).unwrap();
                 assert_eq!(original.get_or_insert_with(|| bytes.clone()), &bytes);
                 assert_eq!(std::fs::read(&iso).unwrap(), b"test image");
+                if phase == "save" {
+                    let mut vm = Launch::try_parse_from(["pvmm", "image.iso"]).unwrap();
+                    vm.image = iso.clone();
+                    vm.restore = Some(saved.clone());
+                    let dest = tmp.path().join("export.vhdx");
+                    export_disk(&vm, &dest).unwrap();
+                    assert!(export_disk(&vm, &dest).is_err());
+                    verify_export(&dest, 7);
+                    vm.image = dest.clone();
+                    vm.restore = None;
+                    let clone = tmp.path().join("clone.vhdx");
+                    export_disk(&vm, &clone).unwrap();
+                    verify_export(&clone, 7);
+                    std::fs::remove_file(clone).unwrap();
+                    vm.restore = Some(saved.clone());
+                    let wrong = tmp.path().join("wrong.vhdx");
+                    assert!(export_disk(&vm, &wrong).is_err());
+                    assert!(!wrong.exists());
+                }
+                if phase == "vhdx" {
+                    let mut vm = Launch::try_parse_from(["pvmm", "export.vhdx"]).unwrap();
+                    vm.image = tmp.path().join("export.vhdx");
+                    vm.restore = Some(tmp.path().join("delta.pvmm"));
+                    let merged = tmp.path().join("merged.vhdx");
+                    export_disk(&vm, &merged).unwrap();
+                    verify_export(&merged, 9);
+                    verify_export(&vm.image, 7);
+                }
                 if phase == "discard" {
-                    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+                    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 3);
                 }
                 if phase == "late-save" {
                     assert_eq!(std::fs::read(tmp.path().join("late.pvmm")).unwrap(), bytes);
@@ -524,11 +656,15 @@ mod tests {
         let branch = dir.join("branch.pvmm");
         let path = dir.join("disk.pvmm");
         let mut launch = Launch::try_parse_from(["pvmm", "image.iso"]).unwrap();
-        launch.image = dir.join("image.iso");
+        launch.image = dir.join(if phase == "vhdx" {
+            "export.vhdx"
+        } else {
+            "image.iso"
+        });
         launch.save = save.then(|| path.clone());
-        launch.ask_on_exit = matches!(phase.as_str(), "discard" | "late-save" | "branch");
+        launch.ask_on_exit = matches!(phase.as_str(), "discard" | "late-save" | "branch" | "vhdx");
         launch.restore = match phase.as_str() {
-            "save" | "discard" | "late-save" => None,
+            "save" | "discard" | "late-save" | "vhdx" => None,
             "reopen-branch" => Some(branch.clone()),
             _ => Some(path.clone()),
         };
@@ -537,7 +673,9 @@ mod tests {
         let opt = configure(launch, "MSVM.fd".into()).unwrap();
         crate::DefaultPool::run_with(async |driver| {
             let source = VmTaskDriverSource::new(SingleDriverBackend::new(driver.clone()));
-            let handle = crate::disk_open(&opt.disk[1].kind, false).await.unwrap();
+            let handle = crate::disk_open(&opt.disk.last().unwrap().kind, false)
+                .await
+                .unwrap();
             let ResolvedDisk(disk) = ResourceResolver::new()
                 .resolve(
                     handle,
@@ -572,6 +710,9 @@ mod tests {
             drop(disk);
             if phase == "late-save" {
                 disklayer_ram::snapshot::save_to(&dir.join("late.pvmm")).unwrap();
+            }
+            if phase == "vhdx" {
+                disklayer_ram::snapshot::save_to(&dir.join("delta.pvmm")).unwrap();
             }
             if phase == "branch" {
                 // A failed save after worker teardown must leave the disk available for retry.

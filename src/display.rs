@@ -16,6 +16,11 @@ pub trait Screen {
     fn read_line(&mut self, row: u16, dst: &mut [u8]);
 }
 
+const SEND_CAD: usize = 0x4100;
+const EJECT: usize = 0x4110;
+const ASK_ONCE: usize = 0x4120;
+const COMMAND: u32 = WM_APP + 3;
+
 struct Window(HWND);
 
 impl Drop for Window {
@@ -30,6 +35,10 @@ impl Drop for Window {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: called by user32 with a live window and its message arguments.
     unsafe {
+        if msg == WM_SYSCOMMAND && matches!(w, SEND_CAD | EJECT | ASK_ONCE) {
+            PostMessageW(hwnd, COMMAND, w, 0);
+            return 0;
+        }
         if msg == WM_CLOSE {
             PostQuitMessage(0);
             return 0;
@@ -145,6 +154,7 @@ impl Window {
 pub fn run(
     mut screen: impl Screen,
     stop: &std::sync::atomic::AtomicBool,
+    eject: Option<impl Fn() -> Result<(), String> + Send + 'static>,
     ready: impl FnOnce(bool),
     mut send: impl FnMut(Input),
 ) -> io::Result<()> {
@@ -152,20 +162,74 @@ pub fn run(
     // SAFETY: we just created this top-level window on the current thread.
     // Windows may deny foreground activation. Report the actual focus state.
     unsafe {
+        let menu = GetSystemMenu(window.0, 0);
+        AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
+        AppendMenuW(menu, MF_STRING, SEND_CAD, w!("Send Ctrl+Alt+Del"));
+        if eject.is_some() {
+            AppendMenuW(menu, MF_STRING, EJECT, w!("Eject ISO"));
+        }
+        if crate::launcher::discard_on_exit() {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                ASK_ONCE,
+                w!("Ask on exit for this session"),
+            );
+        }
         SetForegroundWindow(window.0);
         SetFocus(window.0);
         ready(GetForegroundWindow() == window.0 && GetFocus() == window.0);
     }
+    let mut eject = eject;
+    let mut pending: Option<std::thread::JoinHandle<Result<(), String>>> = None;
     let mut pixels = Vec::new();
     let mut held = BTreeSet::new();
     let mut pointer = (0, 0, 0);
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if pending.as_ref().is_some_and(|job| job.is_finished()) {
+            match pending.take().unwrap().join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => crate::launcher::error(&format!("Could not eject the ISO.\n{e}")),
+                Err(_) => crate::launcher::error("The eject operation failed."),
+            }
+        }
         let mut msg = MSG::default();
         // SAFETY: user32 writes a MSG on this thread. Dispatch only those returned by PeekMessage.
         unsafe {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 match msg.message {
                     WM_QUIT => return Ok(()),
+                    COMMAND if msg.wParam == SEND_CAD => {
+                        for code in std::mem::take(&mut held) {
+                            send(Input::Key { code, down: false });
+                        }
+                        for code in [0x1d, 0x38, 0xe053] {
+                            send(Input::Key { code, down: true });
+                        }
+                        for code in [0xe053, 0x38, 0x1d] {
+                            send(Input::Key { code, down: false });
+                        }
+                        continue;
+                    }
+                    COMMAND if msg.wParam == EJECT => {
+                        if let Some(change) = eject.take() {
+                            // Do not block console shutdown on a DVD RPC during guest power-off.
+                            match std::thread::Builder::new()
+                                .name("eject-iso".into())
+                                .spawn(change)
+                            {
+                                Ok(job) => pending = Some(job),
+                                Err(e) => crate::launcher::error(&e.to_string()),
+                            }
+                            EnableMenuItem(GetSystemMenu(window.0, 0), EJECT as u32, MF_GRAYED);
+                        }
+                        continue;
+                    }
+                    COMMAND if msg.wParam == ASK_ONCE && crate::launcher::discard_on_exit() => {
+                        crate::launcher::prompt_once();
+                        EnableMenuItem(GetSystemMenu(window.0, 0), ASK_ONCE as u32, MF_GRAYED);
+                        continue;
+                    }
                     WM_SYSKEYDOWN if msg.wParam == VK_F4 as usize => return Ok(()),
                     WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
                         let code = scan_code(msg.lParam);

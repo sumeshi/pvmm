@@ -16,7 +16,16 @@ Guests need x64 UEFI and Hyper-V synthetic device support. Defaults are 2 vCPUs,
 
 ## Launcher
 
-Switch images in the sidebar. Click the circle next to the image name to choose one of ten colors. PVMM stores image and snapshot paths, branches, colors, CPU and memory settings in `%LOCALAPPDATA%\PVMM\launcher.json`. Removing an entry from the list or history leaves its file on disk. Networking resets to off when you open the launcher or switch images.
+Switch images in the sidebar. Click the circle next to the image name to choose one of ten colors. Networking resets to off when you open the launcher or switch images.
+
+- **Settings → Always discard on exit** skips the exit prompt for all GUI sessions. To restore the prompt, choose **Ask before discarding changes**. To keep just one session, right-click the guest title bar and choose **Ask on exit for this session** before shutting down.
+- Right-click the guest title bar for **Send Ctrl+Alt+Del** or **Eject ISO**. Ejection affects the current session only. Unmount live media in the guest first. Removing a live OS's installation media can interrupt it. The original ISO is still required to restore its snapshots.
+
+### Portable storage
+
+Extract PVMM into a writable folder. The GUI stores settings, snapshot labels, descriptions and history in `launcher.json` next to `pvmm.exe`. A sibling `launcher.lock` coordinates access. Choose any local folder for your images, snapshots, exports and clones. Files under the executable folder use relative paths. Move the entire folder together to keep those links working. External files use absolute paths and must remain accessible.
+
+Earlier versions kept history in `%LOCALAPPDATA%\PVMM`. To reuse it, close PVMM and copy that folder's `launcher.json` beside the executable before the first launch. Existing paths remain valid if the files have not moved. Protect this folder and its metadata as you would the VM images. A portable installation can still leave Windows activity records.
 
 ## Disk snapshots
 
@@ -25,9 +34,21 @@ Switch images in the sidebar. Click the circle next to the image name to choose 
 - **Restore** — Select the same ISO or VHDX, choose a snapshot in the graph and click **Restore and start**. Saving at the end of that session creates a branch. Use **Open snapshot** to import a file or select **Base image** to start fresh.
 - **Scope** — The guest always cold boots. Snapshots exclude memory, CPU, device and UEFI state. For ISO sessions, only the extra 32 GiB disk is saved. The ISO is attached again on restore. Files in a live OS RAM filesystem disappear.
 
-Closing the guest window or pressing Alt+F4 also offers the choice after the worker stops. Treat that disk like one after a power loss. It may be inconsistent or missing recent writes. Killing the PVMM process skips the prompt and loses unsaved changes.
+With prompts enabled, closing the guest window or pressing Alt+F4 also offers the choice after the worker stops. Treat that disk like one after a power loss. It may be inconsistent or missing recent writes. Killing the PVMM process skips the prompt and loses unsaved changes.
 
 PVMM hashes the entire base image when restoring or on the first save, which can take time. Restoring requires enough host RAM for the full disk delta. Snapshot files are unencrypted. Only load trusted files. Files created before the PVMM rename are incompatible.
+
+### Manage snapshots
+
+Select a graph node, then open the **…** menu beside its details.
+
+- **Set as default** selects that state when reopening PVMM or switching back to the image. Select **Base image** and set it as default to clear a snapshot preference. Choosing another node for a single boot leaves the default unchanged.
+- **Rename and edit description** changes the display name and notes in the launcher. The snapshot filename and contents stay unchanged.
+- **Remove from history** keeps the file. **Delete snapshot file** permanently removes it after confirmation. Children remain usable and move up one level. Removing the default reverts to the base.
+- **Export as VHDX** writes an independent disk to a new location. For an ISO snapshot, this exports the 32 GiB working disk. A live ISO alone has no installed disk to export. A working disk needs a bootable OS to start independently.
+- **Clone as new VM** also adds the output to the sidebar with the source CPU and memory settings and a fresh history. Cloning a bare ISO copies the ISO. Cloning a VHDX or snapshot writes a standalone VHDX. The clone remains disposable and networking starts off.
+
+Export and cloning leave the original untouched. Allow enough free space for the output. A clone can contain the same guest identifiers and personal data as its source.
 
 ## PowerShell
 

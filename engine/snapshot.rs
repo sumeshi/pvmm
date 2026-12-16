@@ -59,6 +59,17 @@ impl Session {
     }
 }
 
+/// Keep the file unchanged between hashing and consuming its contents on Windows.
+pub fn open_pinned(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    options.read(true).open(path)
+}
+
 /// Pin the exact image used for this session.
 pub fn begin(base: &Path, restore: Option<PathBuf>, save: Option<PathBuf>) -> anyhow::Result<()> {
     if let Some(path) = &save {
@@ -72,13 +83,7 @@ pub fn begin(base: &Path, restore: Option<PathBuf>, save: Option<PathBuf>) -> an
             "snapshot folder does not exist"
         );
     }
-    let mut options = File::options();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1); // FILE_SHARE_READ
-    }
-    let file = options.read(true).open(base)?;
+    let file = open_pinned(base)?;
     SESSION
         .set(Session {
             base: file,
@@ -144,12 +149,52 @@ impl Disk {
     }
 
     fn restore(&self, path: &Path, identity: [u8; 32]) -> anyhow::Result<()> {
+        let mut state = self.state.write();
+        let mut records = Records::open(path, identity, self.size, state.sector_count)?;
+        state.zero_after = records.zero_after;
+        let mut buf = Vec::new();
+        while let Some(sector) = records.read_run(&mut buf, self.size as usize)? {
+            state
+                .data
+                .insert(sector, std::mem::take(&mut buf).into_boxed_slice());
+        }
+        Ok(())
+    }
+}
+
+/// Validated sparse disk records shared by RAM restore and offline export.
+pub struct Records {
+    input: BufReader<File>,
+    size: usize,
+    sectors: u64,
+    zero_after: u64,
+    remaining: u64,
+    next: Option<u64>,
+}
+
+impl Records {
+    /// Check image identity and geometry before streaming records into a standalone VHDX.
+    pub fn for_export(path: &Path, base: File, size: u32, sectors: u64) -> anyhow::Result<Self> {
+        let records = Self::open(path, digest(base)?, size, sectors)?;
+        ensure!(
+            records.zero_after == sectors,
+            "Export of resized disks is unsupported"
+        );
+        Ok(records)
+    }
+
+    fn open(
+        path: &Path,
+        identity: [u8; 32],
+        sector_size: u32,
+        sector_count: u64,
+    ) -> anyhow::Result<Self> {
         fn read<const N: usize>(r: &mut impl Read) -> std::io::Result<[u8; N]> {
             let mut bytes = [0; N];
             r.read_exact(&mut bytes)?;
             Ok(bytes)
         }
-        let mut file = File::open(path)?;
+        let mut file = open_pinned(path)?;
         let len = file.metadata()?.len();
         ensure!(len >= 100, "incomplete disk snapshot");
         let hash = digest((&mut file).take(len - 32))?;
@@ -161,35 +206,65 @@ impl Disk {
             read::<32>(&mut input)? == identity,
             "snapshot requires the original image (SHA-256 differs)"
         );
-        let mut state = self.state.write();
+
         let size = u32::from_le_bytes(read(&mut input)?);
         let sectors = u64::from_le_bytes(read(&mut input)?);
         let zero = u64::from_le_bytes(read(&mut input)?);
         let count = u64::from_le_bytes(read(&mut input)?);
         ensure!(
-            size == self.size && sectors == state.sector_count && zero <= sectors,
+            size == sector_size && sectors == sector_count && zero <= sectors,
             "disk geometry mismatch"
         );
         ensure!(
             count <= sectors && count.checked_mul(8 + u64::from(size)) == Some(len - 100),
             "invalid sector count"
         );
-        state.zero_after = zero;
-        for _ in 0..count {
-            let sector = u64::from_le_bytes(read(&mut input)?);
+        let mut records = Self {
+            input,
+            size: size as usize,
+            sectors,
+            zero_after: zero,
+            remaining: count,
+            next: None,
+        };
+        records.advance()?;
+        Ok(records)
+    }
+
+    fn advance(&mut self) -> anyhow::Result<()> {
+        if self.remaining == 0 {
+            self.next = None;
+        } else {
+            let mut buf = [0; 8];
+            self.input.read_exact(&mut buf)?;
+            let index = u64::from_le_bytes(buf);
             ensure!(
-                sector < sectors
-                    && state
-                        .data
-                        .last_key_value()
-                        .is_none_or(|(&prev, _)| sector > prev),
+                index < self.sectors && self.next.is_none_or(|prev| index > prev),
                 "invalid sector index"
             );
-            let mut bytes = vec![0; size as usize];
-            input.read_exact(&mut bytes)?;
-            state.data.insert(sector, bytes.into_boxed_slice());
+            self.next = Some(index);
+            self.remaining -= 1;
         }
         Ok(())
+    }
+
+    /// Combine adjacent sectors into a bounded write.
+    pub fn read_run(&mut self, bytes: &mut Vec<u8>, limit: usize) -> anyhow::Result<Option<u64>> {
+        let Some(start) = self.next else {
+            return Ok(None);
+        };
+        ensure!(self.size > 0 && self.size <= limit, "invalid sector size");
+        bytes.clear();
+        while let Some(index) = self.next {
+            let n = bytes.len();
+            if index != start + (n / self.size) as u64 || n + self.size > limit {
+                break;
+            }
+            bytes.resize(n + self.size, 0);
+            self.input.read_exact(&mut bytes[n..])?;
+            self.advance()?;
+        }
+        Ok(Some(start))
     }
 }
 
@@ -238,6 +313,39 @@ impl ResolveResource<DiskLayerHandleKind, SnapshotRamHandle> for RamDiskLayerRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_batches_contiguous_records_without_filling_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.pvmm");
+        for size in [512, 4096] {
+            let disk = Disk {
+                state: RamDiskLayer::new_with_sector_size(65536, size)
+                    .unwrap()
+                    .state,
+                size,
+            };
+            for index in [1, 2, 3, 9] {
+                disk.state
+                    .write()
+                    .data
+                    .insert(index, vec![index as u8; size as usize].into());
+            }
+            let file = path.with_extension(size.to_string());
+            disk.write(&file, [0; 32]).unwrap();
+            let mut records = Records::open(&file, [0; 32], size, 65536 / u64::from(size)).unwrap();
+            let mut buf = Vec::new();
+            let limit = 2 * size as usize;
+            for (start, len) in [(1, 2), (3, 1), (9, 1)] {
+                assert_eq!(records.read_run(&mut buf, limit).unwrap(), Some(start));
+                assert_eq!(buf.len(), len * size as usize);
+                for (i, sector) in buf.chunks_exact(size as usize).enumerate() {
+                    assert!(sector.iter().all(|&b| b == start as u8 + i as u8));
+                }
+            }
+            assert_eq!(records.read_run(&mut buf, limit).unwrap(), None);
+        }
+    }
+
     #[test]
     fn sparse_round_trip() {
         let dir = tempfile::tempdir().unwrap();

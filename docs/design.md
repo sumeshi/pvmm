@@ -29,7 +29,7 @@ The `PVMMDS01` format stores the following fields in order. All integers are lit
 3. Records sorted by ascending sector number, each containing a sector number (`u64`) and its data.
 4. SHA-256 of all preceding bytes. This detects corruption but provides no signature or tamper protection.
 
-The launcher offers **Discard** and **Save snapshot** after a successful guest power event (`PowerOff` or `Hibernate` mapped to exit code zero) or a user-requested stop confirmed by `WorkerStopped`. The latter can leave guest writes unflushed. Crashes, errors and unexpected worker exits bypass the prompt. CLI saves require an explicit path and a successful guest power event.
+By default the launcher offers **Discard** and **Save snapshot** after a successful guest power event (`PowerOff` or `Hibernate` mapped to exit code zero) or a user-requested stop confirmed by `WorkerStopped`. The latter can leave guest writes unflushed. Crashes, errors and unexpected worker exits bypass the prompt. CLI saves require an explicit path and a successful guest power event.
 
 The session retains a reference to the RAM layer after the disk device is dropped. The save thread takes a read lock on the layer and writes a temporary file in the destination directory. It syncs the file and publishes it using `persist_noclobber`. The prompt remains available for retry if the picker is cancelled or writing fails. Killing the process during a save may leave an incomplete temporary file. Process termination releases the RAM layer.
 
@@ -57,4 +57,18 @@ The path follows `VmbusRoot.c`, `VmbusP.h` and `VmbusChannel.c` in `MsvmPkg/Vmbu
 
 Win32 and GDI draw the image list, settings and snapshot graph. Parent links describe the graph only. Each snapshot restores independently with its original base. Removing a parent from history reconnects its children to the previous level. A new snapshot enters history only after a successful save.
 
-The launcher locks per-user history while open and reacquires the lock when recording a completed save. If another launcher holds the lock, PVMM displays the saved path. Select the same base and click **Open snapshot** to add the snapshot again.
+The launcher locks the portable history beside the executable while open and reacquires the lock when recording a completed save. If another launcher holds the lock, PVMM displays the saved path. Select the same base and click **Open snapshot** to add the snapshot again.
+
+The default node belongs to each image. Deletion adjusts later indices and resets a removed default to the base. Display names and descriptions belong to the graph. Saving or moving a snapshot separately does not embed this metadata. Relative paths resolve against the executable folder regardless of the working directory. The discard preference applies to all images in this installation. A one-session override changes only process memory.
+
+## Standalone disk output
+
+Export and clone share a background writer. The writer holds the source read-only and creates a temporary sibling of the chosen output. For a VHDX it copies the base first. For an ISO snapshot it creates a dynamic 32 GiB VHDX. The restore and export paths share the checksum, base identity, geometry and sorted-sector checks. Export streams contiguous sectors in batches of up to 1 MiB into OpenVMM's `VhdxLayer`. It drains the log via `VhdxFile::close`, syncs the result and publishes it without replacing an existing path. Parent chains and snapshots with a resized zero boundary are rejected. A plain ISO clone copies the original media directly.
+
+## Guest window commands
+
+The title bar system menu keeps infrequent actions off the main UI. Ctrl+Alt+Del uses guest scan codes with extended Delete and reverse-order releases. The named SCSI DVD carries a `SimpleScsiDvdRequest` channel. Eject sends `ChangeMedia(None)` from a separate thread. The base file stays pinned for snapshot identity checks.
+
+## File transfer boundary
+
+PVMM does not implement host file transfer. A future opt-in import could copy only explicitly selected regular files to a separate read-only, non-bootable data DVD. Exclude directories, links, reparse points, network paths and alternate streams. Limit total bytes and show the final file list before insertion. Keep host paths private and expose no write-back channel. A guest can still read, copy and disclose the contents. Ejection cannot revoke copies, including copies in disk snapshots. This proposal has not been implemented or security-tested.
