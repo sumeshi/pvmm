@@ -68,3 +68,11 @@ Windows 11 Home と Pro の各 x64 ホストで実施する。OS ビルド、CPU
 5. 通常終了は Alpine の `poweroff` または WinPE の `wpeutil shutdown`。強制終了はスクリプトの指示で Enter を押す。2回目の起動では目印がなく、ISO の作業ディスクは未初期化であることを確認する。ウィンドウを閉じ、VM プロセスが残らないこと、ベースの排他オープンが可能なことも確認する。スクリプトは終了コードと SHA-256 のみを検査する。異常終了時は書き込み中のプロセス強制終了でも再試験する。
 6. NIC 無効時に Alpine の `ip link` / `ip route`、WinPE の `ipconfig /all` で外部 NIC と外部ルートがなく、管理下の外部 HTTP サーバーへ接続できないことを確認する。同じ環境で `-Network` を付け、DHCP と同一宛先への接続が成功することを対照確認する。両方失敗なら通信遮断は未判定。
 7. `dumpbin /dependents target\portable-release\clausvm.exe` で依存 DLL を確認し、別のクリーンな PC で ZIP を展開して再試験する。開発ツール、QEMU、Docker、VirtualBox、Hyper-V 管理サービスがない環境で検証する。
+
+## WHP の初期化で停止する場合
+
+`failed to create the prototype partition` → `failed to set extended vm exits` → `-2147024809` は、ゲストが命令を実行する前に Windows が WHP の設定を E_INVALIDARG (0x80070057) で拒否したことを示す。このエラーだけでは拒否されたビットは分からない。
+
+旧ビルド 1ae9ba7 で Alpine ISO 指定時に報告あり。93cab2e 以降では WHP の対応ビットを取得し、GPA fault の最適化に未対応なら要求しない。対応を報告しても同じエラーになった場合、その最適化だけを外して一度再試行する。SynIC / vPCI のオフロードに必要な通知が揃わない場合は OpenVMM のソフトウェア実装を使う。必須の通知を一括で無効にしない。
+
+同じイメージで再試行し、`WHP exits: requested=... supported=...` と、再試行ログの有無、ゲストの起動画面まで進むかを記録する。失敗時には Windows のバージョンと OS ビルド番号（`winver`）、実機か仮想マシン内か、最後のエラーまでのログを添える。CI の `--help` は WHP のパーティション作成を実行しない。
