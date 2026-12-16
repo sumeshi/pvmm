@@ -9,7 +9,7 @@ Thank you to the OpenVMM maintainers and contributors for sharing the virtualiza
 ## Run a VM
 
 1. Enable CPU virtualization in firmware and **Windows Hypervisor Platform** in Windows Features. Restart Windows.
-2. Download the Windows x64 ZIP from [Releases](https://github.com/sumeshi/clausvm/releases) or **pvmm-windows-x64** from a successful [Windows build](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml). Extract the entire ZIP to a writable folder. Keep `MSVM.fd` beside `pvmm.exe`.
+2. Download the Windows x64 ZIP from [Releases](https://github.com/sumeshi/pvmm/releases) or **pvmm-windows-x64** from a successful [Windows build](https://github.com/sumeshi/pvmm/actions/workflows/windows.yml). Extract the entire ZIP to a writable folder. Keep `MSVM.fd` beside `pvmm.exe`.
 3. Run `pvmm.exe`. Click **+** or drop your own ISO or standalone VHDX onto the launcher. Choose CPU and memory, then click **Start**. Networking defaults to off.
 4. Shut down inside the guest. Choose **Discard** or **Save snapshot**. Closing the guest window stops it abruptly and can lose recent writes.
 

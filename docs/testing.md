@@ -8,7 +8,7 @@
 | OpenVMM integration | 6 tests passed on Linux covering boot key options, deferred save after disk teardown, overwrite refusal and retry, branch restoration across processes, configuration, ISO devices, NIC selection and VHDX writes and reopening |
 | Upstream disk_layered and disklayer_ram | 6 and 18 tests passed on Linux respectively. The delta and export tests cover bounded sparse batches, 512 and 4096 byte sectors, corruption, wrong bases and overwrite refusal |
 | Windows x64 | Rust type checks passed for the frontend, openvmm_entry, openvmm_resources, openvmm_hypervisors and their tests |
-| Earlier CLI executable and ZIP | [Windows x64 CI](https://github.com/sumeshi/clausvm/actions/runs/49633281007) passed Rust and OpenVMM integration tests, built the release, extracted the ZIP, checked required files and `--help`, and uploaded the artifact |
+| Earlier CLI executable and ZIP | [Windows x64 CI](https://github.com/sumeshi/pvmm/actions/runs/49633281007) passed Rust and OpenVMM integration tests, built the release, extracted the ZIP, checked required files and `--help`, and uploaded the artifact |
 | Windows 11 Home and Pro hardware | Pending. CI uses Windows Server 2025 |
 | Alpine and WinPE boot, display, input, guest I/O, connectivity and forced termination | Pending on both editions |
 
@@ -138,7 +138,7 @@ All 48 Linux tests passed with `cargo test --locked -p firmware_uefi --features 
 
 Linux integration tests export an ISO working-disk marker, reopen and clone the generated VHDX, apply another snapshot to that VHDX and check both the original and merged sectors. The tests also reject an existing target and a mismatched base. The configuration test checks that an ISO has a DVD request channel. These tests do not establish bootability or live ejection.
 
-A Windows Server 2025 preview run [edited a snapshot name and description and selected a default](https://github.com/sumeshi/clausvm/actions/runs/49723995714). A [synthetic console test](https://github.com/sumeshi/clausvm/actions/runs/49724395318) verified the title bar commands, key sequence, eject callback and discard override. Neither preview ran a guest.
+A Windows Server 2025 preview run [edited a snapshot name and description and selected a default](https://github.com/sumeshi/pvmm/actions/runs/49723995714). A [synthetic console test](https://github.com/sumeshi/pvmm/actions/runs/49724395318) verified the title bar commands, key sequence, eject callback and discard override. Neither preview ran a guest.
 
 On Windows 11 hardware, use disposable copies of test images and record hashes before and after each operation.
 
