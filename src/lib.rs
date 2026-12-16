@@ -16,6 +16,9 @@ pub mod launcher;
 pub struct Launch {
     /// Local boot image (.iso or .vhdx)
     pub image: PathBuf,
+    /// Send one Space to the ISO guest this many milliseconds after resume (100-5000)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(100..=5000))]
+    pub boot_key_ms: Option<u32>,
     /// Load disk changes from a trusted .claus file
     #[arg(long)]
     pub restore: Option<PathBuf>,
@@ -45,6 +48,9 @@ impl Launch {
     pub fn boot(&self) -> Result<Boot, &'static str> {
         match self.image.extension().and_then(|s| s.to_str()) {
             Some(s) if s.eq_ignore_ascii_case("iso") => Ok(Boot::Dvd),
+            Some(s) if s.eq_ignore_ascii_case("vhdx") && self.boot_key_ms.is_some() => {
+                Err("--boot-key-ms requires an ISO")
+            }
             Some(s) if s.eq_ignore_ascii_case("vhdx") => Ok(Boot::Overlay),
             _ => Err("expected an ISO or VHDX image"),
         }
@@ -130,6 +136,26 @@ mod tests {
     fn debug_is_independent_of_network() {
         let vm = Launch::try_parse_from(["clausvm", "--debug", "a.iso"]).unwrap();
         assert!(vm.debug && !vm.network);
+    }
+
+    #[test]
+    fn boot_key_is_opt_in_and_iso_only() {
+        assert_eq!(
+            Launch::try_parse_from(["clausvm", "boot.iso"])
+                .unwrap()
+                .boot_key_ms,
+            None
+        );
+        for ms in ["0", "99", "5001"] {
+            assert!(Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", ms]).is_err());
+        }
+        let mut launch =
+            Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
+        assert_eq!(launch.boot(), Ok(Boot::Dvd));
+        assert_eq!(launch.boot_key_ms, Some(1500));
+        launch.image = "base.vhdx".into();
+        assert!(launch.boot().is_err());
+        assert_eq!(scan_code(0x00390001), 0x39);
     }
 
     #[test]

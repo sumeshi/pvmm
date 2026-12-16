@@ -139,8 +139,19 @@ impl Window {
     }
 }
 
-pub fn run(mut screen: impl Screen, mut send: impl FnMut(Input)) -> io::Result<()> {
+pub fn run(
+    mut screen: impl Screen,
+    ready: impl FnOnce(bool),
+    mut send: impl FnMut(Input),
+) -> io::Result<()> {
     let window = Window::open()?;
+    // SAFETY: we just created this top-level window on the current thread.
+    // Windows may deny foreground activation. Report the actual focus state.
+    unsafe {
+        SetForegroundWindow(window.0);
+        SetFocus(window.0);
+        ready(GetForegroundWindow() == window.0 && GetFocus() == window.0);
+    }
     let mut pixels = Vec::new();
     let mut held = BTreeSet::new();
     let mut pointer = (0, 0, 0);

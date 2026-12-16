@@ -124,7 +124,7 @@ index 80c72f3..73e1b7a 100644
  
  [lints]
 diff --git a/openvmm/openvmm_entry/src/cli_args.rs b/openvmm/openvmm_entry/src/cli_args.rs
-index 8cc7095..ab57cc9 100644
+index 8cc7095..511f4da 100644
 --- a/openvmm/openvmm_entry/src/cli_args.rs
 +++ b/openvmm/openvmm_entry/src/cli_args.rs
 @@ -39,7 +39,7 @@
@@ -145,7 +145,17 @@ index 8cc7095..ab57cc9 100644
  }
  
  const DEFAULT_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
-@@ -2210,6 +2210,7 @@ fn parse_number(s: &str) -> Result<u64, std::num::ParseIntError> {
+@@ -150,6 +150,9 @@ pub struct NumaDistanceCli {
+     long_version = openvmm_build_info::get().long_version(),
+ )]
+ pub struct Options {
++    /// Optional one-shot ISO boot key delay for the local player.
++    #[clap(skip)]
++    pub boot_key_ms: Option<u32>,
+     /// Disable persistent guest-RAM locking while keeping CPU copies available.
+     ///
+     /// Unsupported export operations fail when requested.
+@@ -2210,6 +2213,7 @@ fn parse_number(s: &str) -> Result<u64, std::num::ParseIntError> {
  pub enum DiskCliKind {
      // mem:<len>
      Memory(u64),
@@ -154,7 +164,7 @@ index 8cc7095..ab57cc9 100644
      MemoryDiff(Box<DiskCliKind>),
      // sql:<path>[;create=<len>]
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..b3b54a0 100644
+index e1c74f6..a788f8c 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -248,15 +258,18 @@ index e1c74f6..b3b54a0 100644
      let (vm_rpc, rpc_recv) = mesh::channel();
      let (notify_send, notify_recv) = mesh::channel();
      let vm_worker = {
-@@ -3107,6 +3121,7 @@ async fn run_control_inner(
+@@ -3107,7 +3121,9 @@ async fn run_control_inner(
          tracing::info!("restoring VM from snapshot");
      }
  
+-    if !opt.paused {
 +    tracing::debug!("VM worker initialized");
-     if !opt.paused {
++    // ClausVM resumes after creating the display and its input queue.
++    if !opt.paused && !(cfg!(windows) && opt.gfx) {
          vm_rpc.call(VmRpc::Resume, ()).await?;
      }
-@@ -3167,6 +3182,21 @@ async fn run_control_inner(
+ 
+@@ -3167,6 +3183,23 @@ async fn run_control_inner(
          controller.run(vm_controller_recv, vm_controller_event_send, notify_recv),
      );
  
@@ -266,6 +279,8 @@ index e1c74f6..b3b54a0 100644
 +        let result = player::play(
 +            resources.framebuffer_access.take().context("missing framebuffer")?,
 +            local_input,
++            vm_rpc,
++            opt.boot_key_ms,
 +            vm_controller_send,
 +            vm_controller_event_recv,
 +        ).await;
@@ -279,7 +294,7 @@ index e1c74f6..b3b54a0 100644
      let repl_result = repl::run_repl(
          driver,
 diff --git a/openvmm/openvmm_entry/src/tracing_init.rs b/openvmm/openvmm_entry/src/tracing_init.rs
-index e667a1d..040b669 100644
+index e667a1d..4e8f2a6 100644
 --- a/openvmm/openvmm_entry/src/tracing_init.rs
 +++ b/openvmm/openvmm_entry/src/tracing_init.rs
 @@ -62,6 +62,8 @@ fn env_bool(result: Result<String, std::env::VarError>) -> bool {
@@ -287,7 +302,7 @@ index e667a1d..040b669 100644
          tracing_subscriber::EnvFilter::try_new(format!("{base},{filter}"))
              .context("invalid OPENVMM_LOG")?
 +    } else if clausvm::diagnostics::enabled() {
-+        tracing_subscriber::EnvFilter::try_new("info,openvmm_entry=debug,virt_whp=debug")?
++        tracing_subscriber::EnvFilter::try_new("info,openvmm_entry=debug,virt_whp=debug,uidevices::keyboard=debug")?
      } else {
          tracing_subscriber::EnvFilter::default()
              .add_directive(tracing::metadata::LevelFilter::INFO.into())
@@ -429,6 +444,39 @@ index b34443b..7edf9fb 100644
  );
  
  impl ResolveResource<DiskLayerHandleKind, RamDiskLayerHandle> for RamDiskLayerResolver {
+diff --git a/vm/devices/uidevices/src/keyboard/mod.rs b/vm/devices/uidevices/src/keyboard/mod.rs
+index 4338176..e7a0a62 100644
+--- a/vm/devices/uidevices/src/keyboard/mod.rs
++++ b/vm/devices/uidevices/src/keyboard/mod.rs
+@@ -271,6 +271,8 @@ async fn process(
+                 }
+                 ChannelState::Active { version: _ } => loop {
+                     keyboard.source.set_active(true).await;
++                    tracing::debug!("synthetic keyboard input active");
++                    let mut first_key = true;
+                     let send_fut = pin!(async {
+                         loop {
+                             check.check()?;
+@@ -300,6 +302,10 @@ async fn process(
+                                 },
+                             )
+                             .await?;
++                            if first_key && input.make {
++                                first_key = false;
++                                tracing::debug!("first key press written to VMBus");
++                            }
+                         }
+                         Ok(())
+                     });
+@@ -497,7 +503,7 @@ async fn test_channel_working(driver: DefaultDriver) {
+             p => panic!("unexpected {:?}", p),
+         }
+ 
+-        let events = [(3, false), (5, true)];
++        let events = [(3, false), (5, true), (0x39, true), (0x39, false)];
+ 
+         for &(code, make) in &events {
+             sink.send(KeyboardData { code, make });
 diff --git a/vm/whp/src/lib.rs b/vm/whp/src/lib.rs
 index 0747d1e..c06d79e 100644
 --- a/vm/whp/src/lib.rs

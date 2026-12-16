@@ -532,6 +532,7 @@ pub fn show() -> io::Result<Option<Launch>> {
         memory: 4096,
         network: false,
         debug: false,
+        boot_key_ms: None,
         restore: None,
         save: None,
     };

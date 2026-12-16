@@ -111,6 +111,7 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
     ])?;
     opt.uefi.as_mut().context("UEFI required")?.firmware = Some(firmware);
     opt.processors = launch.cpus;
+    opt.boot_key_ms = launch.boot_key_ms;
     opt.nic = launch.network;
     let snapshot = launch.save.is_some() || launch.restore.is_some();
     let file = DiskCliKind::File {
@@ -158,30 +159,66 @@ impl display::Screen for Frame {
 pub async fn play(
     frame: framebuffer::FramebufferAccess,
     input: mesh::Sender<InputData>,
+    vm_rpc: mesh::Sender<openvmm_defs::rpc::VmRpc>,
+    boot_key_ms: Option<u32>,
     controller: mesh::Sender<VmControllerRpc>,
     mut events: mesh::Receiver<VmControllerEvent>,
 ) -> anyhow::Result<i32> {
-    tracing::debug!("VM running, opening console");
+    use mesh::rpc::RpcSend;
+    use openvmm_defs::rpc::VmRpc;
+    let (ready, opened) = mesh::oneshot();
+    let boot_input = input.clone();
     let (done, closed) = mesh::oneshot();
     std::thread::Builder::new()
         .name("console".into())
         .spawn(move || {
             let result = frame.view().and_then(|view| {
-                display::run(Frame(view), |event| {
-                    input.send(match event {
-                        Input::Key { code, down } => {
-                            InputData::Keyboard(KeyboardData { code, make: down })
+                let mut first_key = true;
+                display::run(
+                    Frame(view),
+                    |focused| ready.send(focused),
+                    |event| {
+                        if first_key && matches!(event, Input::Key { down: true, .. }) {
+                            first_key = false;
+                            tracing::debug!("console received first key press");
                         }
-                        Input::Pointer { buttons, x, y } => InputData::Mouse(MouseData {
-                            button_mask: buttons,
-                            x,
-                            y,
-                        }),
-                    })
-                })
+                        input.send(match event {
+                            Input::Key { code, down } => {
+                                InputData::Keyboard(KeyboardData { code, make: down })
+                            }
+                            Input::Pointer { buttons, x, y } => InputData::Mouse(MouseData {
+                                button_mask: buttons,
+                                x,
+                                y,
+                            }),
+                        })
+                    },
+                )
             });
             done.send(result.map_err(|e| e.to_string()));
         })?;
+    // Firmware can start its short DVD prompt immediately after Resume.
+    // If opening the console failed, preserve the original Win32 error.
+    let focused = match opened.await {
+        Ok(focused) => focused,
+        Err(_) => {
+            closed.await?.map_err(anyhow::Error::msg)?;
+            anyhow::bail!("console closed before VM startup")
+        }
+    };
+    tracing::debug!(focused, "console ready, resuming VM");
+    vm_rpc.call(VmRpc::Resume, ()).await?;
+    if let Some(ms) = boot_key_ms {
+        std::thread::Builder::new()
+            .name("dvd-boot-key".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms.into()));
+                tracing::debug!(ms, "sending one ISO boot key to guest");
+                for make in [true, false] {
+                    boot_input.send(InputData::Keyboard(KeyboardData { code: 0x39, make }));
+                }
+            })?;
+    }
     // The upstream entry point terminates this single-VM process on return,
     // including the console thread when the guest powers off first.
     use futures::future::{Either, select};
@@ -238,6 +275,15 @@ mod tests {
     }
     use super::*;
     #[test]
+    fn iso_key_delay_reaches_player_options() {
+        let launch =
+            Launch::try_parse_from(["clausvm", "boot.iso", "--boot-key-ms", "1500"]).unwrap();
+        let opt = configure(launch, "MSVM.fd".into()).unwrap();
+        assert_eq!(opt.boot_key_ms, Some(1500));
+        assert!(opt.gfx && !opt.paused);
+    }
+
+    #[test]
     fn disposable_devices() {
         for name in ["base.VHDX", "install.iso"] {
             let opt = configure(
@@ -273,6 +319,7 @@ mod tests {
                         cpus: 3,
                         memory: 2048,
                         debug: false,
+                        boot_key_ms: None,
                         save: None,
                         restore: None,
                         network,
@@ -335,6 +382,7 @@ mod tests {
                         cpus: 2,
                         memory: 1024,
                         debug: false,
+                        boot_key_ms: None,
                         save: None,
                         restore: None,
                         network: false,

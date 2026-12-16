@@ -35,6 +35,7 @@ try {
     $env:CARGO_TARGET_DIR = "$work/engine"
     Set-Location $engine
     cargo test --locked --target $target -p disklayer_ram --lib snapshot::tests
+    cargo test --locked --target $target -p uidevices --lib keyboard::tests
     cargo test --locked --target $target -p openvmm_entry --features crypto/native --lib player::tests
     $flags = @('--locked', '--target', $target, '-p', 'openvmm', '--no-default-features', '--features', 'virt_whp,net_consomme')
     if ($Release) { $flags += '--release' }
