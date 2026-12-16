@@ -15,9 +15,18 @@
 `VmmMesh::new(..., true)` を使い、1プロセス内に1台の VM を作成する。上流が構成生成、VM ワーカー起動、Resume を行う。ウィンドウ終了時は Quit を送り、停止イベントを待つ。ゲスト終了時は ExitRequested を受けてプロセスを終了する。トリプルフォールトはエラーとする。
 
 - `openvmm_entry/src/lib.rs::disk_open_inner` の MemoryDiff は RamDiskLayerHandle を先頭に追加し、下層を read_only=true で開く。disk_layered は write_through=false。Windows の VHDX は `openvmm_helpers/src/disk.rs` → `disk_vhdmp` → OpenVirtualDisk の ReadOnly 指定を使う。大文字の .VHDX が raw 扱いにならないよう拡張子判定を変更した。
-- ISO は SCSI DVD とし、別の SCSI ディスクに disklayer_ram を使う。インストールしてもプロセスを終了すれば消える。親を必要とする VHDX チェーン、暗号化イメージ、ネットワーク上のファイルは対象として検証していない。
-- 差分ファイルやセッション台帳は作らない。プロセス強制終了時にも OS がメモリとハンドルを回収する設計。RAM の逼迫、ページファイル、クラッシュダンプへの残存に注意。安全な消去を保証しない。
-- 将来のディスク保存は `configure` の下層と最上位層の選択点で扱う。上流 `Guide/src/user_guide/openvmm/snapshots.md` と `openvmm_helpers/src/snapshot` にはファイルバック RAM と manifest.bin、state.bin、memory.bin の保存・復元がある。差分ディスクは別途同じ停止時点で整合させる必要がある。現状は永続状態を作らない。
+- ISO は SCSI DVD とし、別の SCSI ディスクに disklayer_ram を使う。明示的な保存をしない限り終了時に消える。親を必要とする VHDX チェーン、暗号化イメージ、ネットワーク上のファイルは対象として検証していない。
+- 通常起動では差分ファイルやセッション台帳は作らない。プロセス強制終了時にも OS がメモリとハンドルを回収する設計。RAM の逼迫、ページファイル、クラッシュダンプへの残存に注意。安全な消去を保証しない。
+
+### ディスク保存
+
+保存・復元を選んだ場合のみ、`SnapshotRamHandle` が同じ RAM 層を生成し、プロセス内の単一セッションに登録する。`engine/snapshot.rs` は prepare.ps1 が disklayer_ram に組み込む。ベースを Windows の読み取り共有で開いたまま SHA-256 を取得する。VHDX は単体のみを対象とし、親チェーンは検証しない。復元は新しい RAM 層に取り込む。Win32 ランチャーと CLI は同じ Launch を使う。
+
+`CLAUSDS1` 形式は 8 バイトの識別子、ベースの SHA-256、セクター長 (u32)、総セクター数・zero_after・記録数 (各 u64)、昇順のセクター番号 (u64) とデータの組、末尾にそれまでの SHA-256 を持つ。整数はリトルエンディアン。チェックサムは破損検出用で、改ざん防止や署名の機能はない。
+
+上流が PowerOff または Hibernate を終了コード 0 に変換したときだけ RAM 層を読み取りロックし、保存先と同じフォルダーの一時ファイルに書く。同期後に persist_noclobber で公開する。強制終了が書き込みと重なると未完成の一時ファイルが残り得る。保存失敗後にセッションを取り戻す機能はない。
+
+上流の `Guide/src/user_guide/openvmm/snapshots.md` によると VM 全体の復元では memory.bin が書き換わる。将来の完全な再開には、メモリのコピーオンライトと同じ停止時点のディスク、デバイス構成の照合が必要。今回の形式はディスク専用。
 
 ## 画面と入力
 

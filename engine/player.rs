@@ -12,6 +12,13 @@ use input_core::{InputData, KeyboardData, MouseData};
 use std::path::PathBuf;
 
 pub fn parse_launch() -> anyhow::Result<Launch> {
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        match clausvm::launcher::show()? {
+            Some(launch) => return Ok(launch),
+            None => std::process::exit(0),
+        }
+    }
     let launch = Launch::parse();
     if launch.debug {
         clausvm::diagnostics::start().context("create debug log in current directory")?;
@@ -65,6 +72,18 @@ pub fn options(mut launch: Launch) -> anyhow::Result<Options> {
         "not a file: {}",
         launch.image.display()
     );
+    launch.boot().map_err(anyhow::Error::msg)?;
+    if launch.restore.is_some() || launch.save.is_some() {
+        disklayer_ram::snapshot::begin(
+            &launch.image,
+            launch
+                .restore
+                .as_ref()
+                .map(std::path::absolute)
+                .transpose()?,
+            launch.save.as_ref().map(std::path::absolute).transpose()?,
+        )?;
+    }
     configure(launch, firmware)
 }
 
@@ -93,6 +112,7 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
     opt.uefi.as_mut().context("UEFI required")?.firmware = Some(firmware);
     opt.processors = launch.cpus;
     opt.nic = launch.network;
+    let snapshot = launch.save.is_some() || launch.restore.is_some();
     let file = DiskCliKind::File {
         path: launch.image,
         create_with_len: None,
@@ -103,11 +123,19 @@ fn configure(launch: Launch, firmware: PathBuf) -> anyhow::Result<Options> {
             let mut dvd: crate::cli_args::DiskCli = "mem:1G,dvd,on=scsi0".parse()?;
             dvd.kind = file;
             opt.disk.push(dvd);
-            opt.disk.push("mem:32G,on=scsi0".parse()?);
+            let mut disk: crate::cli_args::DiskCli = "mem:32G,on=scsi0".parse()?;
+            if snapshot {
+                disk.kind = DiskCliKind::SnapshotRam(None);
+            }
+            opt.disk.push(disk);
         }
         Boot::Overlay => {
             let mut disk: crate::cli_args::DiskCli = "mem:1G,on=scsi0".parse()?;
-            disk.kind = DiskCliKind::MemoryDiff(Box::new(file));
+            disk.kind = if snapshot {
+                DiskCliKind::SnapshotRam(Some(Box::new(file)))
+            } else {
+                DiskCliKind::MemoryDiff(Box::new(file))
+            };
             opt.disk.push(disk);
         }
     }
@@ -175,7 +203,19 @@ pub async fn play(
             events.recv().await?
         };
         match event {
-            VmControllerEvent::ExitRequested { code } => return Ok(code),
+            VmControllerEvent::ExitRequested { code } => {
+                if code == 0 && console.is_some() {
+                    if let Some(path) =
+                        disklayer_ram::snapshot::finish().context("save disk snapshot")?
+                    {
+                        tracing::info!(path = %path.display(), "saved disk snapshot");
+                        if std::env::args_os().len() == 1 {
+                            clausvm::launcher::saved(path);
+                        }
+                    }
+                }
+                return Ok(code);
+            }
             VmControllerEvent::WorkerStopped { error: Some(e) }
             | VmControllerEvent::GuestHalt(e) => anyhow::bail!("{e}"),
             VmControllerEvent::WorkerStopped { error: None } => {
@@ -233,6 +273,8 @@ mod tests {
                         cpus: 3,
                         memory: 2048,
                         debug: false,
+                        save: None,
+                        restore: None,
                         network,
                     },
                     firmware.clone(),
@@ -293,6 +335,8 @@ mod tests {
                         cpus: 2,
                         memory: 1024,
                         debug: false,
+                        save: None,
+                        restore: None,
                         network: false,
                     },
                     "MSVM.fd".into(),
@@ -340,6 +384,80 @@ mod tests {
                     "base image changed"
                 );
             }
+        });
+    }
+
+    #[test]
+    fn iso_snapshot_sessions() {
+        use disk_backend::resolve::{ResolveDiskParameters, ResolvedDisk};
+        use guestmem::GuestMemory;
+        use scsi_buffers::OwnedRequestBuffers;
+        use vm_resource::ResourceResolver;
+        use vmcore::vm_task::{SingleDriverBackend, VmTaskDriverSource};
+
+        // Each guest owns the process-wide session until it exits.
+        let Some(dir) = std::env::var_os("CLAUSVM_TEST_SESSION_DIR") else {
+            let tmp = tempfile::tempdir().unwrap();
+            let iso = tmp.path().join("image.iso");
+            let saved = tmp.path().join("disk.claus");
+            std::fs::write(&iso, b"test image").unwrap();
+            let mut original = None;
+            for phase in ["save", "restore", "restore"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "player::tests::iso_snapshot_sessions"])
+                    .env("CLAUSVM_TEST_SESSION_DIR", tmp.path())
+                    .env("CLAUSVM_TEST_PHASE", phase)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                let bytes = std::fs::read(&saved).unwrap();
+                assert_eq!(original.get_or_insert_with(|| bytes.clone()), &bytes);
+                assert_eq!(std::fs::read(&iso).unwrap(), b"test image");
+            }
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let save = std::env::var("CLAUSVM_TEST_PHASE").unwrap() == "save";
+        let path = dir.join("disk.claus");
+        let mut launch = Launch::try_parse_from(["clausvm", "image.iso"]).unwrap();
+        launch.image = dir.join("image.iso");
+        launch.save = save.then(|| path.clone());
+        launch.restore = (!save).then(|| path.clone());
+        disklayer_ram::snapshot::begin(&launch.image, launch.restore.clone(), launch.save.clone())
+            .unwrap();
+        let opt = configure(launch, "MSVM.fd".into()).unwrap();
+        crate::DefaultPool::run_with(async |driver| {
+            let source = VmTaskDriverSource::new(SingleDriverBackend::new(driver.clone()));
+            let handle = crate::disk_open(&opt.disk[1].kind, false).await.unwrap();
+            let ResolvedDisk(disk) = ResourceResolver::new()
+                .resolve(
+                    handle,
+                    ResolveDiskParameters {
+                        read_only: false,
+                        driver_source: &source,
+                    },
+                )
+                .await
+                .unwrap();
+            let mem = GuestMemory::allocate(512);
+            disk.read_vectored(&OwnedRequestBuffers::linear(0, 512, true).buffer(&mem), 42)
+                .await
+                .unwrap();
+            let mut buf = [0xff; 512];
+            mem.read_at(0, &mut buf).unwrap();
+            assert_eq!(buf, [if save { 0 } else { 7 }; 512]);
+            mem.write_at(0, &[if save { 7 } else { 9 }; 512]).unwrap();
+            disk.write_vectored(
+                &OwnedRequestBuffers::linear(0, 512, false).buffer(&mem),
+                42,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                disklayer_ram::snapshot::finish().unwrap(),
+                save.then_some(path.as_path())
+            );
         });
     }
 }

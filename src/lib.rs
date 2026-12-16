@@ -5,15 +5,23 @@ use std::path::{Path, PathBuf};
 pub mod diagnostics;
 #[cfg(windows)]
 pub mod display;
+#[cfg(windows)]
+pub mod launcher;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "clausvm",
-    about = "Start one disposable UEFI guest. Close its window to discard all changes."
+    about = "Start one disposable UEFI guest. Close its window to discard changes. Run without arguments for the GUI."
 )]
 pub struct Launch {
     /// Local boot image (.iso or .vhdx)
     pub image: PathBuf,
+    /// Load disk changes from a trusted .claus file
+    #[arg(long)]
+    pub restore: Option<PathBuf>,
+    /// Write a new disk snapshot on guest shutdown
+    #[arg(long)]
+    pub save: Option<PathBuf>,
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=64))]
     pub cpus: u32,
     /// Guest RAM in MiB (additional host memory is used for disk changes)

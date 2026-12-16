@@ -1,22 +1,36 @@
 # clausvm
 
-Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM プレイヤー。起動ごとに新しいメモリ上の書き込み層を使い、終了すると変更が消えます。ネットワークは明示的に指定したときだけ接続します。
+Windows 11 x64 で ISO または VHDX を1回だけ起動する Rust 製の VM プレイヤー。起動ごとに新しいメモリ上の書き込み層を使い、通常は終了すると変更が消えます。ネットワークは明示的に指定したときだけ接続します。
 
-**開発中の CLI 版です。** GitHub Actions で Windows x64 版のビルドと `--help` の実行を確認しました。Windows 11 実機でのゲスト起動は未確認です。信頼できるテスト用イメージを使用してください。設定 GUI、永続化、スナップショットはありません。
+**開発中の Windows 11 向けプレイヤーです。** 信頼できるテスト用イメージを使用してください。悪意のあるゲストに対する隔離の強度は未評価です。
 
 ## Windows で試す
 
 1. CPU の仮想化支援機能を BIOS/UEFI で有効にします。「Windows の機能」で「Windows ハイパーバイザー プラットフォーム」(`HypervisorPlatform`) を有効にして再起動します。Home / Pro はそれぞれ検証が必要です。
 2. [GitHub Actions の Windows x64](https://github.com/sumeshi/clausvm/actions/workflows/windows.yml) で、対象のコミットの成功した実行を開きます。**Artifacts** の **clausvm-windows-x64** をダウンロードし、ZIP 全体を展開します。EXE の隣に `MSVM.fd` が必要です。
-3. 展開先で PowerShell を開き、手元のイメージのパスを指定します。
+3. `clausvm.exe` をダブルクリックし、ISO / VHDX をウィンドウにドロップするか選択します。CPU・メモリを調整し、**起動する** を押します。ネットワークは初期状態でオフです。Tab / Shift+Tab で移動、Space / Enter で選択、Esc でランチャーを閉じられます。
+4. ゲスト内からシャットダウンするか、ゲスト画面の × で停止します。通常は変更をすべて破棄します。
+
+## ディスクのスナップショット
+
+- **保存**　起動前に「電源オフ時に保存」で新しい `.claus` ファイル名を指定します。ゲスト内からシャットダウンするとディスク差分を保存します。ゲスト画面の ×、Alt+F4、強制終了では保存しません。既存ファイルは上書きできません。
+- **復元**　同じ ISO / VHDX を選び、「復元元」に保存ファイルを指定して「復元して起動」を押します。変更は RAM 内だけに反映されます。別名の保存先も指定すれば、復元元を保持したまま別の時点を残せます。選択済みの行を押すと指定を解除します。
+- **保存範囲**　ゲストは毎回コールドブートします。メモリ、CPU、デバイス、UEFI 設定は保存しません。ISO 起動時の対象は追加の 32 GiB ディスクです。Live OS の RAM 上のファイルは残りません。ISO も再接続されます。
+
+起動前にイメージ全体の SHA-256 を計算するため、保存・復元を選ぶと大きなイメージでは時間がかかります。保存ファイルは暗号化されません。内容を信頼できるファイルだけを使用してください。復元には差分全体を展開するホスト RAM が必要です。
+
+## PowerShell から起動
 
 ```powershell
 .\clausvm.exe --help
 .\clausvm.exe C:\images\alpine.iso
 .\clausvm.exe C:\images\base.vhdx --cpus 4 --memory 8192 --network
+.\clausvm.exe C:\images\base.vhdx --save .\clean.claus
+.\clausvm.exe C:\images\base.vhdx --restore .\clean.claus
+.\clausvm.exe C:\images\base.vhdx --restore .\clean.claus --save .\next.claus
 ```
 
-ビルドは `main` の更新時（ドキュメントのみの変更を除く）と **Run workflow** からの手動実行時に行います。成果物の保存期間は14日間です。CI では単体・統合テストと ZIP 展開後の `--help` を確認します。ゲストの起動には Windows 11 実機での検証が必要です。
+ビルドは `main` の更新時（ドキュメントのみの変更を除く）と **Run workflow** からの手動実行時に行います。成果物の保存期間は14日間です。CI では単体・統合テストと ZIP 展開後のランチャー開閉と `--help` を確認します。ゲストの起動には Windows 11 実機での検証が必要です。
 
 ## 起動に失敗したら
 

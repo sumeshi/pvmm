@@ -31,6 +31,7 @@ try {
     Copy-Item Cargo.toml "$engine/clausvm/"
     Copy-Item -Recurse -Force src "$engine/clausvm/"
     Copy-Item engine/player.rs "$engine/openvmm/openvmm_entry/src/"
+    Copy-Item engine/snapshot.rs "$engine/vm/devices/storage/disklayer_ram/src/"
 
     $engine
 } finally {

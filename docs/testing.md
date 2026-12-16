@@ -5,10 +5,10 @@
 | 項目 | 結果 |
 | --- | --- |
 | Rust CLI、引数、入力変換 | Linux 上で5件成功 |
-| OpenVMM 統合 | Linux 上で3件成功。構成、ISO 用デバイスと NIC 有無、VHDX の書き込み・再オープン |
-| 上流 disk_layered / disklayer_ram | Linux 上で6件 / 16件成功 |
+| OpenVMM 統合 | Linux 上で4件成功。別プロセスでのディスク保存と反復復元、構成、ISO 用デバイスと NIC 有無、VHDX の書き込み・再オープン |
+| 上流 disk_layered / disklayer_ram | Linux 上で6件 / 17件成功。追加の差分テストで 512 / 4096 B、破損、誤ったベース、上書き拒否を確認 |
 | Windows x64 | フロントエンド、openvmm_entry、openvmm_resources、openvmm_hypervisors とテストの型チェック成功 |
-| Windows EXE、配布 ZIP | [Windows x64 CI](https://github.com/sumeshi/clausvm/actions/runs/49633281007) で Rust テスト、OpenVMM 統合テスト、Release ビルド、ZIP 展開、必要ファイルと `--help` の確認、成果物の保存に成功 |
+| 旧 CLI 版の Windows EXE、配布 ZIP | [Windows x64 CI](https://github.com/sumeshi/clausvm/actions/runs/49633281007) で Rust テスト、OpenVMM 統合テスト、Release ビルド、ZIP 展開、必要ファイルと `--help` の確認、成果物の保存に成功 |
 | Windows 11 Home / Pro 実機 | 未検証。CI は Windows Server 2025 ランナーを使用 |
 | Alpine / WinPE 起動、実画面・入力、ゲスト I/O、外部通信、強制終了 | 両エディションとも未検証 |
 
@@ -20,7 +20,7 @@ VHDX テストは一時的な 64 MiB の動的イメージを生成し、セク�
 
 ```powershell
 cargo fmt --check
-rustfmt --edition 2024 --check engine/player.rs
+rustfmt --edition 2024 --check engine/player.rs engine/snapshot.rs
 cargo test --locked
 rustup target add x86_64-pc-windows-msvc
 cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
@@ -90,3 +90,11 @@ Windows 10 Home 22H2 (19045.7943) で、旧版 93cab2e が `requested=0x27 suppo
 - `fatal error` または `panic on` とその前後を確認する。最適化版ではバックトレースにアドレスだけのフレームが含まれる場合がある。プロセスの強制終了時は panic フックが走らない。
 
 手動確認には書き込み可能な空のフォルダで `clausvm.exe --debug missing.iso` を実行する。ファイル不在のエラーと終了コード 1、診断ファイル1件を確認する。続いて実在する ISO で再試行する。前者の検査だけではパーティション作成やゲスト起動の成功は分からない。
+
+## GUI とディスク保存の実機確認（未実施）
+
+1. Windows 11 で EXE をダブルクリックする。表示倍率 100% と 150% で文字切れ、Tab 移動、ISO のドロップ、メモリと CPU の変更、ネットワーク初期オフ、キャンセルを確認する。Actions のウィンドウ開閉テストでは描画やゲスト起動は検証しない。
+2. Alpine ISO の SHA-256 を記録し、新しい保存先 A.claus を指定して起動。ゲストで `cat /proc/partitions` と `mount` を確認する。検証用の空の追加ディスクだけを対象に、上記のディスク試験と同様にマーカーを書いて同期し、`poweroff` する。Live OS のルートは保存対象外。
+3. 同じ ISO と A を指定し、マーカーを確認。値を変えてゲスト画面を閉じ、A の SHA-256 が不変であることと、再度 A から起動すると元の値が読めることを確認する。
+4. A から復元して新しい保存先 B に別の値を保存する。A と B が独立し、復元指定なしでは両方の値が消えていることを確認する。別の ISO、破損した A のコピー、既存の保存先ではエラーになることも確認する。
+5. 単体のテスト用 VHDX でもゲストファイルの変更で繰り返し、各試験後にベースの SHA-256 を照合する。保存先を指定して強制終了した場合のファイル有無、保存中の強制終了時の一時ファイルも記録する。
