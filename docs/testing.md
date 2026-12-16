@@ -4,7 +4,7 @@
 
 | 項目 | 結果 |
 | --- | --- |
-| Rust CLI、引数、入力変換 | Linux 上で4件成功 |
+| Rust CLI、引数、入力変換 | Linux 上で5件成功 |
 | OpenVMM 統合 | Linux 上で3件成功。構成、ISO 用デバイスと NIC 有無、VHDX の書き込み・再オープン |
 | 上流 disk_layered / disklayer_ram | Linux 上で6件 / 16件成功 |
 | Windows x64 | フロントエンド、openvmm_entry、openvmm_resources、openvmm_hypervisors とテストの型チェック成功 |
@@ -76,3 +76,17 @@ Windows 11 Home と Pro の各 x64 ホストで実施する。OS ビルド、CPU
 旧ビルド 1ae9ba7 で Alpine ISO 指定時に報告あり。93cab2e 以降では WHP の対応ビットを取得し、GPA fault の最適化に未対応なら要求しない。対応を報告しても同じエラーになった場合、その最適化だけを外して一度再試行する。SynIC / vPCI のオフロードに必要な通知が揃わない場合は OpenVMM のソフトウェア実装を使う。必須の通知を一括で無効にしない。
 
 同じイメージで再試行し、`WHP exits: requested=... supported=...` と、再試行ログの有無、ゲストの起動画面まで進むかを記録する。失敗時には Windows のバージョンと OS ビルド番号（`winver`）、実機か仮想マシン内か、最後のエラーまでのログを添える。CI の `--help` は WHP のパーティション作成を実行しない。
+
+## WHP 関数の読み込みエラーと診断ログ
+
+Windows 10 Home 22H2 (19045.7943) で、旧版 93cab2e が `requested=0x27 supported=0x3ff` の後に `could not load: 127` で停止した。127 は Windows の ERROR_PROC_NOT_FOUND。旧版の api.rs:113 は複数関数の共通マクロ呼び出しなので、欠落した関数名はこの情報だけでは判定できない。
+
+17da4d3 以降では `--debug` を付けて再実行する。確認箇所は次のとおり。
+
+- `clausvm build=` と `Windows OsVersion` でビルドとホストを識別する。OpenVMM 側のバージョン文字列はパッチが変わっても同じ場合がある。
+- `WHv...=false` はその関数を取得できなかったという意味。未使用の機能も含むため、最後のエラーと併せて判断する。
+- 時計制御の Suspend / Resume が両方揃わなければ明示的な凍結を行わず、最初の仮想 CPU 実行での時計開始に任せる。通知ポートがない場合はソフトウェアのイベント配送を使う。
+- `WHvGetVirtualProcessorCpuidOutput` は上流の仮想 CPU 構成に必要。存在しない場合は起動を中止して関数名を報告する。ホストの CPU 情報で代用しない。
+- `fatal error` または `panic on` とその前後を確認する。最適化版ではバックトレースにアドレスだけのフレームが含まれる場合がある。プロセスの強制終了時は panic フックが走らない。
+
+手動確認には書き込み可能な空のフォルダで `clausvm.exe --debug missing.iso` を実行する。ファイル不在のエラーと終了コード 1、診断ファイル1件を確認する。続いて実在する ISO で再試行する。前者の検査だけではパーティション作成やゲスト起動の成功は分からない。
