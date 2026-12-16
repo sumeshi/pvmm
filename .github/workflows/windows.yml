@@ -53,6 +53,20 @@ jobs:
           ./clausvm.exe --help
           Get-FileHash clausvm.exe, MSVM.fd | Format-List
 
+      - name: Verify debug diagnostics on startup failure
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/log-test"
+          $exe = Join-Path $env:RUNNER_TEMP 'clausvm/clausvm.exe'
+          $proc = Start-Process -FilePath $exe -ArgumentList '--debug','missing.iso' -WorkingDirectory $dir.FullName -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 1) { throw "Unexpected exit code $($proc.ExitCode)" }
+          $logs = @(Get-ChildItem $dir.FullName -Filter 'clausvm-*.log')
+          if ($logs.Count -ne 1) { throw 'Expected a single diagnostic file' }
+          $log = Get-Content -Raw $logs[0].FullName
+          foreach ($marker in 'Windows OsVersion', 'WHvSuspendPartitionTime=', 'checking boot image', 'fatal error: not a file') {
+            if (!$log.Contains($marker)) { throw "Missing log entry $marker" }
+          }
+
       - name: Upload portable ZIP
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

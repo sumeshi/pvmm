@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 7d55c91..dd03821 100644
+index 7d55c91..53450ba 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -839,6 +839,14 @@ version = "0.7.5"
@@ -64,8 +64,16 @@ index 7d55c91..dd03821 100644
   "video_core",
   "virt_whp",
   "virtio_resources",
+@@ -6365,6 +6381,7 @@ dependencies = [
+  "whp",
+  "win_etw_tracing",
+  "windows-sys 0.61.0",
++ "windows-version",
+ ]
+ 
+ [[package]]
 diff --git a/openvmm/openvmm_entry/Cargo.toml b/openvmm/openvmm_entry/Cargo.toml
-index 80c72f3..61c0254 100644
+index 80c72f3..1675f69 100644
 --- a/openvmm/openvmm_entry/Cargo.toml
 +++ b/openvmm/openvmm_entry/Cargo.toml
 @@ -14,6 +14,7 @@ otel = ["dep:otel_tracing"]
@@ -76,7 +84,15 @@ index 80c72f3..61c0254 100644
  chipset_resources.workspace = true
  chipset_device_worker_defs.workspace = true
  crypto.workspace = true
-@@ -129,6 +130,13 @@ features = [
+@@ -114,6 +115,7 @@ vmswitch.workspace = true
+ virt_whp.workspace = true
+ vmbus_proxy.workspace = true
+ whp.workspace = true
++windows-version.workspace = true
+ 
+ win_etw_tracing.workspace = true
+ 
+@@ -129,6 +131,13 @@ features = [
  build_rs_guest_arch.workspace = true
  
  [dev-dependencies]
@@ -91,7 +107,7 @@ index 80c72f3..61c0254 100644
  
  [lints]
 diff --git a/openvmm/openvmm_entry/src/cli_args.rs b/openvmm/openvmm_entry/src/cli_args.rs
-index 8cc7095..7ba8226 100644
+index 8cc7095..3e1aedd 100644
 --- a/openvmm/openvmm_entry/src/cli_args.rs
 +++ b/openvmm/openvmm_entry/src/cli_args.rs
 @@ -39,7 +39,7 @@
@@ -99,7 +115,7 @@ index 8cc7095..7ba8226 100644
  /// stack overflow in debug builds due to clap's deep stack usage.
  /// See <https://github.com/clap-rs/clap/issues/5134>.
 -pub(crate) fn parse_options() -> Options {
-+pub(crate) fn parse_options() -> anyhow::Result<Options> {
++pub(crate) fn parse_options(launch: clausvm::Launch) -> anyhow::Result<Options> {
      // In non-optimized builds, clap uses an embarrassing amount of stack space
      // to construct the `Command` instance for `Options`, more than the Windows
      // default of 1MB. This has been known since 2023:
@@ -108,12 +124,12 @@ index 8cc7095..7ba8226 100644
      }
  
 -    on_big_stack(Options::parse)
-+    on_big_stack(crate::player::options)
++    on_big_stack(move || crate::player::options(launch))
  }
  
  const DEFAULT_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
 diff --git a/openvmm/openvmm_entry/src/lib.rs b/openvmm/openvmm_entry/src/lib.rs
-index e1c74f6..fb745e1 100644
+index e1c74f6..f7c5d84 100644
 --- a/openvmm/openvmm_entry/src/lib.rs
 +++ b/openvmm/openvmm_entry/src/lib.rs
 @@ -12,6 +12,7 @@
@@ -124,7 +140,15 @@ index e1c74f6..fb745e1 100644
  mod repl;
  mod serial_io;
  mod storage_builder;
-@@ -1791,16 +1792,12 @@ async fn vm_config_from_command_line(
+@@ -166,6 +167,7 @@ pub fn openvmm_main() {
+     let exit_code = match do_main(&mut pidfile_guard) {
+         Ok(code) => code,
+         Err(err) => {
++            clausvm::diagnostics::record(format_args!("fatal error: {err:#}"));
+             eprintln!("fatal error: {:?}", err);
+             1
+         }
+@@ -1791,16 +1793,12 @@ async fn vm_config_from_command_line(
      };
  
      if opt.gfx {
@@ -142,16 +166,25 @@ index e1c74f6..fb745e1 100644
                  }
                  .into_resource(),
              ),
-@@ -2842,7 +2839,7 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+@@ -2835,14 +2833,16 @@ fn do_main(pidfile_guard: &mut Option<pidfile::Pidfile>) -> anyhow::Result<i32>
+     #[cfg(windows)]
+     pal::windows::disable_hard_error_dialog();
+ 
++    let launch = player::parse_launch()?;
+     let _tracing_guard = tracing_init::enable_tracing()?;
++    tracing::debug!("checking boot image and firmware");
+ 
+     // Try to run as a worker host.
+     // On success the worker runs to completion and then exits the process (does
      // not return). Any worker host setup errors are return and bubbled up.
      meshworker::run_vmm_mesh_host()?;
  
 -    let opt = cli_args::parse_options();
-+    let opt = cli_args::parse_options()?;
++    let opt = cli_args::parse_options(launch)?;
      opt.validate_vm_options()?;
  
      // Print the version number. This comes after argument parsing to not interfere
-@@ -2953,7 +2950,9 @@ async fn run_control_inner(
+@@ -2953,7 +2953,9 @@ async fn run_control_inner(
      let (mut vm_config, mut resources) = vm_config_from_command_line(driver, mesh, &opt).await?;
  
      let mut vnc_worker = None;
@@ -162,7 +195,24 @@ index e1c74f6..fb745e1 100644
          // Parse the listen address. Try as a full SocketAddr (host:port) first;
          // fall back to a bare IP, using the configured port.
          let addr: std::net::SocketAddr = if let Ok(sa) =
-@@ -3167,6 +3166,21 @@ async fn run_control_inner(
+@@ -3067,7 +3069,7 @@ async fn run_control_inner(
+         None
+     };
+ 
+-    // spin up the VM
++    tracing::debug!("devices configured, starting VM worker");
+     let (vm_rpc, rpc_recv) = mesh::channel();
+     let (notify_send, notify_recv) = mesh::channel();
+     let vm_worker = {
+@@ -3107,6 +3109,7 @@ async fn run_control_inner(
+         tracing::info!("restoring VM from snapshot");
+     }
+ 
++    tracing::debug!("VM worker initialized");
+     if !opt.paused {
+         vm_rpc.call(VmRpc::Resume, ()).await?;
+     }
+@@ -3167,6 +3170,21 @@ async fn run_control_inner(
          controller.run(vm_controller_recv, vm_controller_event_send, notify_recv),
      );
  
@@ -184,6 +234,39 @@ index e1c74f6..fb745e1 100644
      // Run the REPL with shareable resources.
      let repl_result = repl::run_repl(
          driver,
+diff --git a/openvmm/openvmm_entry/src/tracing_init.rs b/openvmm/openvmm_entry/src/tracing_init.rs
+index e667a1d..040b669 100644
+--- a/openvmm/openvmm_entry/src/tracing_init.rs
++++ b/openvmm/openvmm_entry/src/tracing_init.rs
+@@ -62,6 +62,8 @@ fn env_bool(result: Result<String, std::env::VarError>) -> bool {
+     let filter = if let Ok(filter) = legacy_openvmm_env("OPENVMM_LOG") {
+         tracing_subscriber::EnvFilter::try_new(format!("{base},{filter}"))
+             .context("invalid OPENVMM_LOG")?
++    } else if clausvm::diagnostics::enabled() {
++        tracing_subscriber::EnvFilter::try_new("info,openvmm_entry=debug,virt_whp=debug")?
+     } else {
+         tracing_subscriber::EnvFilter::default()
+             .add_directive(tracing::metadata::LevelFilter::INFO.into())
+@@ -73,7 +75,9 @@ fn env_bool(result: Result<String, std::env::VarError>) -> bool {
+     }
+ 
+     let is_terminal = std::io::stderr().is_terminal();
+-    let writer = if is_terminal {
++    let writer = if clausvm::diagnostics::enabled() {
++        BoxMakeWriter::new(|| clausvm::diagnostics::Writer)
++    } else if is_terminal {
+         // Convert LF to CRLF in logs since the output terminal may be in raw mode.
+         BoxMakeWriter::new(|| tracing_helpers::formatter::CrlfWriter::new(std::io::stderr()))
+     } else {
+@@ -88,7 +92,7 @@ fn env_bool(result: Result<String, std::env::VarError>) -> bool {
+ 
+     let format = Format::default()
+         .with_timer(uptime())
+-        .with_ansi(is_terminal);
++        .with_ansi(false);
+     let fmt_layer = tracing_subscriber::fmt::layer()
+         .event_format(format)
+         .with_span_events(span_events)
 diff --git a/openvmm/openvmm_helpers/src/disk.rs b/openvmm/openvmm_helpers/src/disk.rs
 index 2e862c9..371e817 100644
 --- a/openvmm/openvmm_helpers/src/disk.rs
@@ -197,13 +280,82 @@ index 2e862c9..371e817 100644
              windows => Resource::new(disk_vhdmp::OpenVhdmpDiskConfig(
                  disk_vhdmp::VhdmpDisk::options()
                      .read_only(read_only)
+diff --git a/support/pal/src/windows.rs b/support/pal/src/windows.rs
+index 787cabe..58e5ace 100644
+--- a/support/pal/src/windows.rs
++++ b/support/pal/src/windows.rs
+@@ -1154,18 +1154,18 @@ pub fn $name() -> bool {
+                         unsafe { fnptr($($params,)*) }
+                     },
+                     Err(win32) => {
+-                        $crate::delayload!(@result_from_win32(($result), win32))
++                        $crate::delayload!(@result_from_win32(($result), win32, $dll, $name))
+                     }
+                 }
+             }
+         )*
+     };
+ 
+-    (@result_from_win32((i32), $val:expr)) => { $crate::windows_result::HRESULT::from_win32($val) };
+-    (@result_from_win32((u32), $val:expr)) => { $val };
+-    (@result_from_win32((DWORD), $val:expr)) => { $val };
+-    (@result_from_win32((HRESULT), $val:expr)) => { $crate::windows_result::HRESULT::from_win32($val) };
+-    (@result_from_win32(($t:tt), $val:expr)) => { panic!("could not load: {}", $val) };
++    (@result_from_win32((i32), $val:expr, $dll:literal, $name:ident)) => { $crate::windows_result::HRESULT::from_win32($val) };
++    (@result_from_win32((u32), $val:expr, $dll:literal, $name:ident)) => { $val };
++    (@result_from_win32((DWORD), $val:expr, $dll:literal, $name:ident)) => { $val };
++    (@result_from_win32((HRESULT), $val:expr, $dll:literal, $name:ident)) => { $crate::windows_result::HRESULT::from_win32($val) };
++    (@result_from_win32(($t:tt), $val:expr, $dll:literal, $name:ident)) => { panic!("could not load {}!{}: {}", $dll, stringify!($name), $val) };
+ }
+ 
+ /// Closes stdout, replacing it with the null device.
+diff --git a/vm/whp/src/lib.rs b/vm/whp/src/lib.rs
+index 0747d1e..c06d79e 100644
+--- a/vm/whp/src/lib.rs
++++ b/vm/whp/src/lib.rs
+@@ -9,6 +9,7 @@
+ 
+ pub mod abi;
+ mod api;
++pub use api::is_supported;
+ mod arm64;
+ mod partition_prop;
+ mod x64;
+@@ -145,6 +146,10 @@ pub fn perfmon_features() -> Result<abi::WHV_PROCESSOR_PERFMON_FEATURES> {
+     pub fn scheduler_features() -> Result<abi::WHV_SCHEDULER_FEATURES> {
+         get(abi::WHvCapabilityCodeSchedulerFeatures)
+     }
++    pub fn partition_time_control() -> bool {
++        api::is_supported::WHvSuspendPartitionTime() && api::is_supported::WHvResumePartitionTime()
++    }
++
+     pub fn reset_partition() -> bool {
+         api::is_supported::WHvResetPartition()
+     }
 diff --git a/vmm_core/virt_whp/src/lib.rs b/vmm_core/virt_whp/src/lib.rs
-index 62ec908..642b2e2 100644
+index 62ec908..73757a9 100644
 --- a/vmm_core/virt_whp/src/lib.rs
 +++ b/vmm_core/virt_whp/src/lib.rs
-@@ -900,7 +900,21 @@ fn new_partition<'a>(
+@@ -632,7 +632,7 @@ fn supports_reset(&self) -> Option<&dyn virt::ResetPartition<Error = Error>> {
+     }
+ 
+     fn supports_time_control(&self) -> Option<&dyn virt::PartitionTimeControl> {
+-        Some(self)
++        whp::capabilities::partition_time_control().then_some(self)
+     }
+ 
+     fn supports_vtl_scrub(
+@@ -899,8 +899,29 @@ fn new_partition<'a>(
+             return Err(Error::IsolationNotSupported(isolation));
          }
  
++        // The guest CPU model must be derived from WHP's virtual processor.
++        #[cfg(guest_arch = "x86_64")]
++        if !whp::is_supported::WHvGetVirtualProcessorCpuidOutput() {
++            return Err(Error::UnsupportedParameter(
++                "WinHvPlatform.dll!WHvGetVirtualProcessorCpuidOutput",
++            ));
++        }
          let user_mode_apic = self.user_mode_apic;
 -        let offload_enlightenments = self.offload_enlightenments;
 +        use whp::abi::WHV_EXTENDED_VM_EXITS as Exits;
@@ -224,7 +376,7 @@ index 62ec908..642b2e2 100644
          let nested_virt = config.nested_virt;
  
          // Nested virt is x86-only.
-@@ -932,6 +946,7 @@ fn new_partition<'a>(
+@@ -932,6 +953,7 @@ fn new_partition<'a>(
  
          let vtl0 = VtlPartition::new(
              &config,
@@ -232,7 +384,7 @@ index 62ec908..642b2e2 100644
              Vtl::Vtl0,
              user_mode_apic,
              offload_enlightenments,
-@@ -944,6 +959,7 @@ fn new_partition<'a>(
+@@ -944,6 +966,7 @@ fn new_partition<'a>(
          {
              Some(VtlPartition::new(
                  &config,
@@ -240,7 +392,16 @@ index 62ec908..642b2e2 100644
                  Vtl::Vtl2,
                  user_mode_apic,
                  offload_enlightenments,
-@@ -1457,6 +1473,7 @@ fn new(vmtime: VmTimeSource) -> Self {
+@@ -1303,7 +1326,7 @@ fn new(
+                             .for_op("get apic frequency")?,
+                     },
+                 });
+-                caps.can_freeze_time = true;
++                caps.can_freeze_time = whp::capabilities::partition_time_control();
+                 caps.tsc_deadline &= matches!(vtl0.lapic, LocalApicKind::Offloaded);
+                 caps.xsaves_state_bv_broken = true;
+                 caps.dr6_tsx_broken = true;
+@@ -1457,6 +1480,7 @@ fn new(vmtime: VmTimeSource) -> Self {
  impl VtlPartition {
      fn new(
          config: &ProtoPartitionConfig<'_>,
@@ -248,7 +409,7 @@ index 62ec908..642b2e2 100644
          vtl: Vtl,
          user_mode_apic: bool,
          offload_enlightenments: bool,
-@@ -1597,15 +1614,6 @@ fn new(
+@@ -1597,15 +1621,6 @@ fn new(
                  .for_op("set gic parameters")?;
          }
  
@@ -264,7 +425,7 @@ index 62ec908..642b2e2 100644
          let mut with_overlays = false;
          if let Some(hv_config) = &config.hv_config {
              // The HV rejects the generic hypercall intercept on nested
-@@ -1730,9 +1738,36 @@ fn new(
+@@ -1730,12 +1745,45 @@ fn new(
              }
          }
  
@@ -303,4 +464,56 @@ index 62ec908..642b2e2 100644
 +        }
  
          let whp = whp_config.create().for_op("set up partition")?;
-         whp.suspend_time().for_op("suspend partition time")?;
+-        whp.suspend_time().for_op("suspend partition time")?;
++        let time_control = whp::capabilities::partition_time_control();
++        if time_control {
++            whp.suspend_time().for_op("suspend partition time")?;
++        } else {
++            tracing::warn!("WHP partition clock control unavailable, using implicit VP start");
++        }
++        tracing::debug!("WHP partition configured, creating VPs");
+ 
+         for vp in config.processor_topology.vps() {
+             let index = vp.vp_index.index();
+@@ -1800,7 +1848,7 @@ fn new(
+ 
+         Ok(Self {
+             whp,
+-            time_frozen: Mutex::new(true),
++            time_frozen: Mutex::new(time_control),
+             vplcs,
+             #[cfg(guest_arch = "x86_64")]
+             software_devices: virt::x86::apic_software_device::ApicSoftwareDevices::new(
+@@ -1824,11 +1872,14 @@ fn reset_whp(&self) -> Result<(), Error> {
+         let mut time_frozen = self.time_frozen.lock();
+         self.whp.reset().for_op("reset partition")?;
+         // WHP reset freezes time until an explicit resume or the first VP run.
+-        *time_frozen = true;
++        *time_frozen = whp::capabilities::partition_time_control();
+         Ok(())
+     }
+ 
+     fn set_time_frozen(&self, frozen: bool) {
++        if !whp::capabilities::partition_time_control() {
++            return;
++        }
+         let mut time_frozen = self.time_frozen.lock();
+         if *time_frozen != frozen {
+             if frozen {
+diff --git a/vmm_core/virt_whp/src/synic.rs b/vmm_core/virt_whp/src/synic.rs
+index 0f910bc..559dd7b 100644
+--- a/vmm_core/virt_whp/src/synic.rs
++++ b/vmm_core/virt_whp/src/synic.rs
+@@ -51,6 +51,12 @@ fn new_host_event_port(
+         minimum_vtl: Vtl,
+         event: &Event,
+     ) -> Result<Option<Box<dyn Sync + Send>>, vmcore::synic::Error> {
++        // Older WHP builds deliver SynIC events through the software port map.
++        if !whp::is_supported::WHvCreateNotificationPort()
++            || !whp::is_supported::WHvDeleteNotificationPort()
++        {
++            return Ok(None);
++        }
+         // Try to register the event directly with WHP.
+         let handles = self
+             .vtlps()

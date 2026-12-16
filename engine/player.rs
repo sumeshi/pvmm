@@ -11,8 +11,52 @@ use clausvm::{Input, display};
 use input_core::{InputData, KeyboardData, MouseData};
 use std::path::PathBuf;
 
-pub fn options() -> anyhow::Result<Options> {
-    let mut launch = Launch::parse();
+pub fn parse_launch() -> anyhow::Result<Launch> {
+    let launch = Launch::parse();
+    if launch.debug {
+        clausvm::diagnostics::start().context("create debug log in current directory")?;
+        clausvm::diagnostics::record(format_args!(
+            "cpus={} memory_mib={} network={} boot={:?}",
+            launch.cpus,
+            launch.memory,
+            launch.network,
+            launch.boot()
+        ));
+        #[cfg(windows)]
+        {
+            use whp::is_supported as api;
+            clausvm::diagnostics::record(format_args!(
+                "Windows {:?}",
+                windows_version::OsVersion::current()
+            ));
+            macro_rules! probe {
+                ($($name:ident),+) => {
+                    $(clausvm::diagnostics::record(format_args!("{}={}", stringify!($name), api::$name()));)+
+                }
+            }
+            probe!(
+                WHvSuspendPartitionTime,
+                WHvResumePartitionTime,
+                WHvGetVirtualProcessorCpuidOutput,
+                WHvResetPartition,
+                WHvAdviseGpaRange,
+                WHvMapGpaRange2,
+                WHvCreateNotificationPort,
+                WHvDeleteNotificationPort,
+                WHvCreateTrigger,
+                WHvGetVirtualProcessorState,
+                WHvSetVirtualProcessorState,
+                WHvGetVirtualProcessorXsaveState,
+                WHvSetVirtualProcessorXsaveState,
+                WHvRegisterPartitionDoorbellEvent,
+                WHvUnregisterPartitionDoorbellEvent
+            );
+        }
+    }
+    Ok(launch)
+}
+
+pub fn options(mut launch: Launch) -> anyhow::Result<Options> {
     launch.image = std::path::absolute(&launch.image)?;
     let firmware = clausvm::firmware(&std::env::current_exe()?);
     anyhow::ensure!(firmware.is_file(), "missing {}", firmware.display());
@@ -89,6 +133,7 @@ pub async fn play(
     controller: mesh::Sender<VmControllerRpc>,
     mut events: mesh::Receiver<VmControllerEvent>,
 ) -> anyhow::Result<i32> {
+    tracing::debug!("VM running, opening console");
     let (done, closed) = mesh::oneshot();
     std::thread::Builder::new()
         .name("console".into())
@@ -187,6 +232,7 @@ mod tests {
                         image: iso.clone(),
                         cpus: 3,
                         memory: 2048,
+                        debug: false,
                         network,
                     },
                     firmware.clone(),
@@ -246,6 +292,7 @@ mod tests {
                         image: path.clone(),
                         cpus: 2,
                         memory: 1024,
+                        debug: false,
                         network: false,
                     },
                     "MSVM.fd".into(),

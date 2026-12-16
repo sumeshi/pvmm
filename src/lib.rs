@@ -2,6 +2,7 @@
 use clap::Parser;
 use std::path::{Path, PathBuf};
 
+pub mod diagnostics;
 #[cfg(windows)]
 pub mod display;
 
@@ -21,6 +22,9 @@ pub struct Launch {
     /// Attach a user-mode NAT adapter
     #[arg(long)]
     pub network: bool,
+    /// Save startup details, OpenVMM logs and panic backtraces in the current directory
+    #[arg(long)]
+    pub debug: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,7 +77,7 @@ mod tests {
     fn defaults_are_isolated() {
         let vm = Launch::try_parse_from(["clausvm", "test.VHDX"]).unwrap();
         assert_eq!(vm.boot(), Ok(Boot::Overlay));
-        assert!(!vm.network);
+        assert!(!vm.network && !vm.debug);
         assert_eq!((vm.cpus, vm.memory), (2, 4096));
     }
 
@@ -112,6 +116,12 @@ mod tests {
                 .boot()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn debug_is_independent_of_network() {
+        let vm = Launch::try_parse_from(["clausvm", "--debug", "a.iso"]).unwrap();
+        assert!(vm.debug && !vm.network);
     }
 
     #[test]
