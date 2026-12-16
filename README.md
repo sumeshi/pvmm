@@ -2,6 +2,8 @@
 
 **PVMM is a lightweight, portable frontend for [Microsoft OpenVMM](https://github.com/microsoft/openvmm), designed for disposable virtual machines on Windows.**
 
+<img width="900" alt="image" src="https://github.com/user-attachments/assets/686ff13c-1550-429a-ae6a-5455adf8cc41" />
+
 PVMM targets Windows 11 x64 and embeds OpenVMM in `pvmm.exe`. No separate OpenVMM installation is required.
 
 Thank you to the OpenVMM maintainers and contributors for sharing the virtualization engine, device implementations and documentation that make PVMM possible.
